@@ -4,6 +4,7 @@
 //! leitura sem trava do estado compartilhado e a API HTTP de depuração, com
 //! as métricas no formato do Prometheus.
 
+pub mod accumulator;
 pub mod alloc;
 pub mod archive;
 pub mod build_info;
