@@ -9,6 +9,7 @@ pub mod error;
 pub mod eviction;
 pub mod hash_fast;
 pub mod index;
+pub mod invalidation;
 pub mod math;
 pub mod mcp;
 pub mod metadata_filter;
@@ -26,6 +27,9 @@ pub use error::{CacheError, CacheResult};
 pub use eviction::{EvictionPolicy, LfuPolicy, LfuStore, LruPolicy, LruStore};
 pub use hash_fast::{prompt_hash, xxhash64, FastBypassStats, FastHashBypass, FastHit};
 pub use index::{HnswConfig, HnswIndex, KnnIndex, SearchHit, SpaceMetric, VectorIndex};
+pub use invalidation::{
+    invalidate_selective, matches_glob, InvalidationCriteria, InvalidationReport, KeyPattern,
+};
 pub use math::{CosineDistance, NormalizedVector};
 pub use metadata_filter::{search_filtered, MetadataFilter, MetadataRegistry, ModelMatchMode};
 pub use metric::{

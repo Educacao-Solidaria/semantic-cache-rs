@@ -198,6 +198,40 @@ impl MetadataRegistry {
                 .get(key)
                 .is_some_and(|m| filter.matches(m.value()))
     }
+
+    #[must_use]
+    pub fn matches_with(&self, key: &str, pred: impl FnOnce(&Metadata) -> bool) -> bool {
+        self.entries.get(key).is_some_and(|m| pred(m.value()))
+    }
+
+    #[must_use]
+    pub fn matching_keys(&self, mut pred: impl FnMut(&str, &Metadata) -> bool) -> Vec<String> {
+        self.entries
+            .iter()
+            .filter(|e| pred(e.key(), e.value()))
+            .map(|e| e.key().clone())
+            .collect()
+    }
+
+    pub fn remove_batch(&self, keys: &std::collections::HashSet<String>) -> usize {
+        if keys.is_empty() {
+            return 0;
+        }
+        let mut removed = 0usize;
+        for key in keys {
+            if self.entries.remove(key).is_some() {
+                removed += 1;
+            }
+        }
+        if removed > 0 {
+            self.by_prompt.retain(|_, v| {
+                v.retain(|k| !keys.contains(k));
+                !v.is_empty()
+            });
+        }
+        removed
+    }
+
     #[must_use]
     pub fn len(&self) -> usize {
         self.entries.len()
