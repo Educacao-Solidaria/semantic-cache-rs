@@ -1,5 +1,8 @@
 use std::collections::HashMap;
 
+pub mod concurrent;
+pub use concurrent::{DashMapStore, StoreStats};
+
 use crate::domain::CacheEntry;
 use crate::error::CacheError;
 

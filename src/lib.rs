@@ -21,7 +21,7 @@ pub use math::{CosineDistance, NormalizedVector};
 pub use metric::{
     CosineSimilarity, DistanceMetric, DotProduct, EuclideanDistance, SimilarityCalculator,
 };
-pub use storage::{CacheStore, InMemoryStore};
+pub use storage::{CacheStore, DashMapStore, InMemoryStore, StoreStats};
 pub use threshold::{MatchLevel, SimilarityThresholdConfig};
 
 pub use domain::{CacheEntry, Metadata, SimilarityThreshold, Vector, VectorBatch, VectorError};
