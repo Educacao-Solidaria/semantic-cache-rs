@@ -49,13 +49,24 @@ async fn main() -> ExitCode {
     }
     .instrument(info_span!("startup"))
     .await;
-    match run(&config).await {
+    let code = match run(&config).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             error!(%err, "servidor encerrado com erro");
             ExitCode::FAILURE
         }
+    };
+    // A leitura do stdin é bloqueante e o runtime esperaria por ela no fim
+    // (um SIGTERM com o stdin aberto travaria a saída): tudo já foi liberado.
+    if mcp_stdio_requested() {
+        std::process::exit(i32::from(code != ExitCode::SUCCESS));
     }
+    code
+}
+
+/// `--mcp-stdio`: atende o MCP em stdin/stdout, além do IPC e da API HTTP.
+fn mcp_stdio_requested() -> bool {
+    std::env::args().any(|a| a == "--mcp-stdio")
 }
 
 /// Sobe o IPC (socket Unix; no Windows, named pipe) e, se ligada, a API HTTP,
@@ -88,10 +99,28 @@ async fn run(config: &Config) -> Result<(), Box<dyn Error>> {
         warn!(hint, "socket num diretório em que outros usuários escrevem");
     }
     let (stop, stopping) = watch::channel(false);
+    let stop = Arc::new(stop);
+    let signal_stop = Arc::clone(&stop);
     tokio::spawn(async move {
         signal.await;
-        stop.send_replace(true);
+        signal_stop.send_replace(true);
     });
+    if mcp_stdio_requested() {
+        // O fim do stdin (o cliente MCP saiu) encerra o servidor inteiro.
+        let (cache, stop) = (Arc::clone(&cache), Arc::clone(&stop));
+        tokio::spawn(async move {
+            let stdin = tokio::io::BufReader::new(tokio::io::stdin());
+            let max = semantic_cache_server::mcp_stdio::MAX_LINE_BYTES;
+            if let Err(err) =
+                semantic_cache_server::mcp_stdio::serve(&cache, stdin, tokio::io::stdout(), max)
+                    .await
+            {
+                error!(%err, "mcp stdio encerrado com erro");
+            }
+            stop.send_replace(true);
+        });
+        info!("mcp stdio no ar");
+    }
     let stopped = |mut rx: watch::Receiver<bool>| async move {
         let _ = rx.wait_for(|&s| s).await;
     };
