@@ -6,6 +6,7 @@
 pub mod codec;
 pub mod domain;
 pub mod error;
+pub mod eviction;
 pub mod math;
 pub mod mcp;
 pub mod metric;
@@ -17,6 +18,7 @@ pub use codec::{
     BincodeCodec,
 };
 pub use error::{CacheError, CacheResult};
+pub use eviction::{EvictionPolicy, LruPolicy, LruStore};
 pub use math::{CosineDistance, NormalizedVector};
 pub use metric::{
     CosineSimilarity, DistanceMetric, DotProduct, EuclideanDistance, SimilarityCalculator,
