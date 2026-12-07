@@ -1,0 +1,367 @@
+//! Despachante do protocolo binário IPC v1 (`docs/ipc-v1.md`) sobre `semantic-cache-rs`,
+//! `MemoryBudget` e `SledStore`.
+
+use std::collections::HashMap;
+use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+use std::sync::atomic::{AtomicU64, AtomicUsize};
+use std::sync::{Arc, PoisonError, RwLock};
+use std::time::Instant;
+
+use semantic_cache_ipc::frame::{code, encode, error_payload, kind, read_frame, Frame, FrameError};
+use semantic_cache_ipc::metrics::{self as ipc_metrics, Index, Lookup, Outcome};
+use semantic_cache_ipc::server::{Conn, Handler, Stop};
+use semantic_cache_ipc::stream::{chunk_bytes, write_stream};
+use semantic_cache_rs::{
+    system_unix_secs, CacheEntry, CacheError, DashMapStore, EvictionPolicy, FastHashBypass,
+    HnswConfig, HnswIndex, LruPolicy, SearchHit, SpaceMetric, Vector, VectorIndex,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use tokio::io::AsyncWriteExt;
+
+use crate::config::Config;
+use crate::memory::{Evictor, MemoryBudget, Reservation};
+use crate::persistence::SledStore;
+
+type OptSled = Option<Arc<SledStore>>;
+type Resv = HashMap<String, Reservation>;
+type State = (Option<HnswIndex>, LruPolicy, Resv);
+const BAD_EMB: &str = "embedding não finito ou de norma zero";
+
+#[derive(Deserialize)]
+struct LookupReq {
+    prompt: String,
+    embedding: Vec<f32>,
+    threshold: Option<f32>,
+    chunk_bytes: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct StoreReq {
+    prompt: String,
+    response: String,
+    embedding: Vec<f32>,
+    ttl_seconds: Option<u64>,
+}
+
+#[derive(Serialize)]
+struct LookupReply {
+    hit: bool,
+    score: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cached_response: Option<String>,
+    latency_micros: i64,
+}
+
+struct IpcErr(&'static str, String);
+fn bad_req(m: impl Into<String>) -> IpcErr {
+    IpcErr(code::BAD_REQUEST, m.into())
+}
+fn internal<E: std::fmt::Display>(e: E) -> IpcErr {
+    IpcErr(code::INTERNAL, e.to_string())
+}
+
+#[derive(Debug)]
+pub struct ServerCache {
+    ttl: u64,
+    min: f32,
+    budget: MemoryBudget,
+    sled: OptSled,
+    store: DashMapStore,
+    bypass: FastHashBypass,
+    dim: AtomicUsize,
+    state: RwLock<State>,
+    hits: AtomicU64,
+    misses: AtomicU64,
+    seq: AtomicU64,
+}
+
+impl ServerCache {
+    /// # Errors
+    /// [`CacheError`] se `max_capacity == 0` ou a leitura inicial do `sled` falhar.
+    pub fn new(cfg: &Config, budget: MemoryBudget, sled: OptSled) -> Result<Self, CacheError> {
+        let cap = cfg.cache.max_capacity;
+        let state = RwLock::new((None, LruPolicy::try_with_capacity(cap)?, HashMap::new()));
+        let c = Self {
+            ttl: cfg.cache.default_ttl_secs,
+            min: cfg.similarity.min_score,
+            budget,
+            sled,
+            store: DashMapStore::with_capacity(cap),
+            bypass: FastHashBypass::new(),
+            dim: AtomicUsize::new(0),
+            state,
+            hits: AtomicU64::new(0),
+            misses: AtomicU64::new(0),
+            seq: AtomicU64::new(0),
+        };
+        if let Some(s) = &c.sled {
+            let (now, mut max_seq, mut full) = (system_unix_secs(), 0u64, false);
+            for item in s.entries() {
+                let (k, e) = item?;
+                if let Some(n) = k.strip_prefix("k-").and_then(|v| v.parse().ok()) {
+                    max_seq = max_seq.max(n);
+                }
+                if e.is_expired(now) {
+                    let _ = s.remove(&k);
+                } else if !full {
+                    let b = 64 + e.prompt.len() + e.response.len() + e.embedding.dim() * 4;
+                    if let Ok(res) = c.budget.try_reserve(b) {
+                        let _ = c.ins(&k, &e, res, false);
+                    } else {
+                        full = true;
+                    }
+                }
+            }
+            c.seq.store(max_seq, Relaxed);
+        }
+        Ok(c)
+    }
+
+    fn prep_vec(&self, raw: Vec<f32>) -> Result<Vector, IpcErr> {
+        let d = self.dim.load(Acquire);
+        if d != 0 && raw.len() != d {
+            return Err(bad_req(format!("dimensão {} ≠ {d}", raw.len())));
+        }
+        let n = raw.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>();
+        if raw.is_empty() || raw.iter().any(|x| !x.is_finite()) || !(n > 0.0 && n.is_finite()) {
+            return Err(bad_req(BAD_EMB));
+        }
+        Vector::new(raw).map_err(internal)
+    }
+
+    fn drop_key(&self, idx: &mut HnswIndex, resv: &mut Resv, key: &str, ev: bool) -> usize {
+        let _ = idx.remove(key);
+        let _ = (self.store.remove(key), self.bypass.invalidate_key(key));
+        if let Some(s) = self.sled.as_deref().filter(|_| ev) {
+            let _ = s.remove(key);
+        }
+        resv.remove(key).map_or(0, |r| r.bytes())
+    }
+
+    fn ins(&self, key: &str, ent: &CacheEntry, res: Reservation, ev: bool) -> Result<(), IpcErr> {
+        let mut g = self.state.write().unwrap_or_else(PoisonError::into_inner);
+        let (index, lru, resv) = &mut *g;
+        let dim = ent.embedding.dim();
+        let idx = if let Some(cur) = index.as_mut() {
+            cur
+        } else {
+            let h = HnswIndex::with_config(dim, SpaceMetric::Cosine, HnswConfig::default())
+                .map_err(internal)?;
+            self.dim.store(dim, Release);
+            index.insert(h)
+        };
+        if idx.dimension() != dim {
+            return Err(bad_req(format!("dimensão {dim} ≠ {}", idx.dimension())));
+        }
+        let own = key.to_owned();
+        if let Some(v) = lru.record_insert(own.clone()).filter(|v| v != key) {
+            self.drop_key(idx, resv, &v, ev);
+        }
+        let up = idx.upsert(own.clone(), &ent.embedding);
+        up.map_err(internal)?;
+        if let Err(err) = self.store.insert(own.clone(), ent.clone()) {
+            let _ = (idx.remove(key), lru.remove(key));
+            return Err(internal(err));
+        }
+        self.bypass.register(&ent.prompt, None, own.clone());
+        resv.insert(own, res);
+        Ok(())
+    }
+
+    fn lookup(&self, req: LookupReq) -> Result<LookupReply, IpcErr> {
+        let t0 = Instant::now();
+        let res = (|| -> Result<LookupReply, IpcErr> {
+            let vec = self.prep_vec(req.embedding)?;
+            let min = req.threshold.unwrap_or(self.min);
+            if !min.is_finite() || !(0.0..=1.0).contains(&min) {
+                return Err(bad_req("threshold inválido"));
+            }
+            let now = system_unix_secs();
+            if !req.prompt.trim().is_empty() {
+                if let Some(f) = self.bypass.lookup(&self.store, &req.prompt, None, now) {
+                    return Ok(rep(true, 1.0, Some(f.entry.response), t0));
+                }
+            }
+            let st = self.state.read().unwrap_or_else(PoisonError::into_inner);
+            let Some(idx) = st.0.as_ref().filter(|i| !i.is_empty()) else {
+                return Ok(rep(false, 0.0, None, t0));
+            };
+            let s0 = Instant::now();
+            let mut hits = idx.search(&vec, 8).map_err(internal)?;
+            let mut live = pick(&self.store, &hits, min, now);
+            if live.is_none() && hits.len() == 8 && hits.last().is_some_and(|h| h.score >= min) {
+                hits = idx.search(&vec, idx.len()).map_err(internal)?;
+                live = pick(&self.store, &hits, min, now);
+            }
+            ipc_metrics::search(Index::Hnsw, s0.elapsed());
+            let top = hits.first().map_or(0.0, |h| h.score);
+            Ok(match live {
+                Some((s, r)) => rep(true, s, Some(r), t0),
+                None => rep(false, top, None, t0),
+            })
+        })();
+        let (cnt, lbl) = match &res {
+            Ok(r) if r.hit => (&self.hits, Lookup::Hit),
+            Ok(_) => (&self.misses, Lookup::Miss),
+            Err(_) => {
+                ipc_metrics::lookup(Lookup::Error);
+                return res;
+            }
+        };
+        cnt.fetch_add(1, Relaxed);
+        ipc_metrics::lookup(lbl);
+        res
+    }
+
+    fn store(&self, req: StoreReq) -> Result<(), IpcErr> {
+        if req.prompt.trim().is_empty() || req.response.is_empty() {
+            return Err(bad_req("STORE_REQ ilegível"));
+        }
+        let emb = self.prep_vec(req.embedding)?;
+        let len = 64 + req.prompt.len() + req.response.len() + emb.dim() * 4;
+        let res = self
+            .budget
+            .try_reserve(len)
+            .map_err(|_| IpcErr(code::OVERLOADED, "memória esgotada".into()))?;
+        let id = format!("k-{}", self.seq.fetch_add(1, Relaxed) + 1);
+        let e = CacheEntry {
+            id: id.clone(),
+            prompt: req.prompt,
+            response: req.response,
+            embedding: emb,
+            hit_count: 0,
+            created_at: system_unix_secs(),
+            ttl_seconds: req.ttl_seconds.unwrap_or(self.ttl),
+        };
+        if let Some(s) = self.sled.as_deref() {
+            s.put(&id, &e).map_err(internal)?;
+        }
+        if let Err(err) = self.ins(&id, &e, res, true) {
+            if let Some(s) = self.sled.as_deref() {
+                let _ = s.remove(&id);
+            }
+            return Err(err);
+        }
+        Ok(())
+    }
+}
+
+impl Evictor for ServerCache {
+    fn evict(&self, bytes: usize) {
+        let mut g = self.state.write().unwrap_or_else(PoisonError::into_inner);
+        let (index, lru, resv) = &mut *g;
+        let mut freed = 0;
+        while freed < bytes {
+            let Some(v) = lru.pop_victim() else { break };
+            if let Some(idx) = index.as_mut() {
+                freed += self.drop_key(idx, resv, &v, true);
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Dispatcher(pub Arc<ServerCache>);
+
+fn enc<T: Serialize>(k: u8, id: u32, v: &T) -> Result<Vec<u8>, IpcErr> {
+    encode(k, 0, id, &serde_json::to_vec(v).map_err(internal)?).map_err(internal)
+}
+
+fn parse<T: for<'a> Deserialize<'a>>(b: &[u8], tag: &str) -> Result<T, IpcErr> {
+    serde_json::from_slice(b).map_err(|_| bad_req(format!("{tag} ilegível")))
+}
+
+impl Dispatcher {
+    async fn respond<S: Conn>(&self, conn: &mut S, frame: &Frame) -> Result<Outcome, FrameError> {
+        let (id, body) = (frame.request_id, &frame.payload);
+        let is_obj =
+            || body.is_empty() || serde_json::from_slice::<Map<String, Value>>(body).is_ok();
+        let reply: Result<Vec<u8>, IpcErr> = match frame.kind {
+            kind::PING if is_obj() => encode(kind::PONG, 0, id, b"").map_err(internal),
+            kind::PING | kind::STATS_REQ if !is_obj() => Err(bad_req("frame ilegível")),
+            kind::STATS_REQ => {
+                let (h, m) = (self.0.hits.load(Relaxed), self.0.misses.load(Relaxed));
+                #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+                let r = (h as f64 / (h + m).max(1) as f64) as f32;
+                let v = json!({"total_entries": self.0.store.len(), "hit_count": h, "miss_count": m, "hit_ratio": r});
+                enc(kind::STATS_RESP, id, &v)
+            }
+            kind::STORE_REQ => parse(body, "STORE_REQ")
+                .and_then(|s| self.0.store(s))
+                .and_then(|()| encode(kind::STORE_RESP, 0, id, b"{}").map_err(internal)),
+            kind::LOOKUP_REQ | kind::LOOKUP_STREAM_REQ => {
+                let stream = frame.kind == kind::LOOKUP_STREAM_REQ;
+                match parse(body, "LOOKUP_REQ")
+                    .inspect_err(|_| ipc_metrics::lookup(Lookup::Error))
+                    .and_then(|q: LookupReq| Ok((chunk_bytes(q.chunk_bytes), self.0.lookup(q)?)))
+                {
+                    Ok((cb, r)) if stream => {
+                        let (s, sc, l) = (r.cached_response.as_deref(), r.score, r.latency_micros);
+                        write_stream(conn, id, s, sc, l, cb).await?;
+                        return Ok(Outcome::Ok);
+                    }
+                    Ok((_, r)) => enc(kind::LOOKUP_RESP, id, &r),
+                    Err(e) => Err(e),
+                }
+            }
+            other => {
+                let m = format!("kind 0x{other:02x} não suportado");
+                Err(IpcErr(code::UNSUPPORTED, m))
+            }
+        };
+        let (bytes, out) = match reply {
+            Ok(b) => (b, Outcome::Ok),
+            Err(e) => {
+                let ep = error_payload(e.0, &e.1);
+                (encode(kind::ERROR, 0, id, &ep)?, Outcome::Error)
+            }
+        };
+        conn.write_all(&bytes).await?;
+        Ok(out)
+    }
+}
+
+impl Handler for Dispatcher {
+    async fn handle<S: Conn>(&self, mut conn: S, mut stop: Stop) {
+        let err = loop {
+            let f = tokio::select! { biased; _ = stop.wait_for(|&s| s) => return, r = read_frame(&mut conn) => match r { Ok(Some(f)) => f, Ok(None) => return, Err(e) => break e } };
+            let t0 = Instant::now();
+            let res = self.respond(&mut conn, &f).await;
+            let io = match &res {
+                Err(FrameError::Io(e)) => Err(std::io::Error::new(e.kind(), e.to_string())),
+                _ => Ok(()),
+            };
+            let out = res.as_ref().map_or(Outcome::Error, |o| *o);
+            ipc_metrics::request(f.kind, out.after_write(&io), t0.elapsed());
+            if let Err(e) = res {
+                break e;
+            }
+        };
+        if let Some(b) = err.reply() {
+            let _ = conn.write_all(&b).await;
+        }
+    }
+}
+
+fn pick(store: &DashMapStore, hits: &[SearchHit], min: f32, now: u64) -> Option<(f32, String)> {
+    for h in hits {
+        if h.score < min {
+            break;
+        }
+        if let Ok(Some(e)) = store.get_fresh(&h.key, now) {
+            return Some((h.score, e.response));
+        }
+    }
+    None
+}
+
+fn rep(hit: bool, score: f32, resp: Option<String>, t0: Instant) -> LookupReply {
+    let latency_micros = i64::try_from(t0.elapsed().as_micros()).unwrap_or(i64::MAX);
+    LookupReply {
+        hit,
+        score,
+        cached_response: resp,
+        latency_micros,
+    }
+}

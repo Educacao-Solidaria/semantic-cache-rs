@@ -62,7 +62,8 @@ async fn main() -> ExitCode {
 /// que param no mesmo SIGINT ou SIGTERM (Ctrl+C ou Ctrl+Break no Windows). O
 /// socket criado sai no fim, por qualquer caminho (guarda no `Drop`).
 async fn run(config: &Config) -> Result<(), Box<dyn Error>> {
-    use semantic_cache_ipc::server::{serve, shutdown_signal, Basic};
+    use semantic_cache_ipc::server::{serve, shutdown_signal};
+    use semantic_cache_server::dispatch::{Dispatcher, ServerCache};
     use std::time::Duration;
     use tokio::sync::watch;
 
@@ -72,10 +73,14 @@ async fn run(config: &Config) -> Result<(), Box<dyn Error>> {
     let (listener, _socket) = semantic_cache_ipc::server::bind_owned(&config.ipc.socket_path)?;
     #[cfg(windows)]
     let listener = semantic_cache_ipc::server::bind_pipe(&config.ipc.socket_path)?;
-    // O orçamento do cache: o store do despachante (PR 52/100) reserva nele;
-    // até lá, o `/metrics` mostra 0 bytes de `memory.max_bytes`.
     let budget = MemoryBudget::new(&config.memory)?;
-    let http = bind_http(config, budget).await?;
+    let sled = match &config.persistence.path {
+        Some(path) => Some(Arc::new(SledStore::open(path, &config.persistence)?)),
+        None => None,
+    };
+    let cache = Arc::new(ServerCache::new(config, budget.clone(), sled.clone())?);
+    let _ = budget.set_evictor(&cache);
+    let http = bind_http(config, budget, sled.clone()).await?;
     info!(path = %config.ipc.socket_path.display(), "ipc no ar");
     #[cfg(unix)]
     if semantic_cache_ipc::server::in_shared_dir(&config.ipc.socket_path) {
@@ -91,7 +96,12 @@ async fn run(config: &Config) -> Result<(), Box<dyn Error>> {
         let _ = rx.wait_for(|&s| s).await;
     };
     let (drain, limits) = (config.ipc.drain_timeout(), config.ipc.limits());
-    let ipc = serve(listener, Basic, stopped(stopping.clone()), limits);
+    let ipc = serve(
+        listener,
+        Dispatcher(cache),
+        stopped(stopping.clone()),
+        limits,
+    );
     let http = async {
         let Some((listener, app)) = http else {
             return Ok(());
@@ -108,6 +118,9 @@ async fn run(config: &Config) -> Result<(), Box<dyn Error>> {
     tokio::select! {
         ((), served) = async { tokio::join!(ipc, http) } => served?,
         () = deadline => warn!("encerramento passou do prazo; saindo com conexões abertas"),
+    }
+    if let Some(store) = &sled {
+        store.flush()?;
     }
     Ok(())
 }
@@ -146,14 +159,11 @@ async fn ping(path: &Path) -> ExitCode {
 async fn bind_http(
     config: &Config,
     budget: MemoryBudget,
+    store: Option<Arc<SledStore>>,
 ) -> Result<Option<(TcpListener, Router)>, Box<dyn Error>> {
     if !config.http.enabled {
         return Ok(None);
     }
-    let store = match &config.persistence.path {
-        Some(path) => Some(Arc::new(SledStore::open(path, &config.persistence)?)),
-        None => None,
-    };
     let listener = TcpListener::bind(config.http.listen).await?;
     let addr = listener.local_addr()?;
     if !addr.ip().is_loopback() {

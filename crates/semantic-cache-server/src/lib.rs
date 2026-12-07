@@ -8,6 +8,7 @@ pub mod alloc;
 pub mod archive;
 pub mod build_info;
 pub mod config;
+pub mod dispatch;
 pub mod group_commit;
 pub mod http;
 pub mod logging;
