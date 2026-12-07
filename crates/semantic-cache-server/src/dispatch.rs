@@ -22,6 +22,7 @@ use tokio::io::AsyncWriteExt;
 use crate::adaptive_threshold::AdaptiveThreshold;
 use crate::config::Config;
 use crate::memory::{Evictor, MemoryBudget, Reservation};
+use crate::openrouter_client::OpenRouterClient;
 use crate::persistence::SledStore;
 
 type OptSled = Option<Arc<SledStore>>;
@@ -45,16 +46,17 @@ pub(crate) struct StoreReq {
     pub(crate) ttl_seconds: Option<u64>,
 }
 
-#[derive(Serialize)]
-pub(crate) struct LookupReply {
-    pub(crate) hit: bool,
-    pub(crate) score: f32,
+#[derive(Debug, Serialize)]
+pub struct LookupReply {
+    pub hit: bool,
+    pub score: f32,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) cached_response: Option<String>,
-    pub(crate) latency_micros: i64,
+    pub cached_response: Option<String>,
+    pub latency_micros: i64,
 }
 
-pub(crate) struct IpcErr(pub(crate) &'static str, pub(crate) String);
+#[derive(Debug)]
+pub struct IpcErr(pub &'static str, pub String);
 fn bad_req(m: impl Into<String>) -> IpcErr {
     IpcErr(code::BAD_REQUEST, m.into())
 }
@@ -67,6 +69,7 @@ pub struct ServerCache {
     ttl: u64,
     min: f32,
     adaptive: AdaptiveThreshold,
+    openrouter: OpenRouterClient,
     budget: MemoryBudget,
     sled: OptSled,
     store: DashMapStore,
@@ -85,11 +88,14 @@ impl ServerCache {
         let cap = cfg.cache.max_capacity;
         let adaptive = AdaptiveThreshold::new(cfg.similarity.adaptive)
             .map_err(|m| CacheError::Internal(m.into()))?;
+        let openrouter = OpenRouterClient::new(cfg.openrouter.clone())
+            .map_err(|e| CacheError::Internal(e.to_string()))?;
         let state = RwLock::new((None, LruPolicy::try_with_capacity(cap)?, HashMap::new()));
         let c = Self {
             ttl: cfg.cache.default_ttl_secs,
             min: cfg.similarity.min_score,
             adaptive,
+            openrouter,
             budget,
             sled,
             store: DashMapStore::with_capacity(cap),
@@ -222,6 +228,49 @@ impl ServerCache {
         cnt.fetch_add(1, Relaxed);
         ipc_metrics::lookup(lbl);
         res
+    }
+
+    /// Busca por vetor ou consulta embeddings `OpenRouter` sob demanda quando `embedding` é `None`.
+    ///
+    /// # Errors
+    /// [`IpcErr`] se disabled, entrada inválida, timeout, erro HTTP ou dimensão incompatível.
+    pub async fn lookup_on_demand(
+        &self,
+        prompt: String,
+        embedding: Option<Vec<f32>>,
+        threshold: Option<f32>,
+    ) -> Result<LookupReply, IpcErr> {
+        let emb = if let Some(e) = embedding {
+            e
+        } else {
+            let bad_t = threshold.is_some_and(|t| !t.is_finite() || !(0.0..=1.0).contains(&t));
+            if !bad_t && !prompt.trim().is_empty() {
+                let now = system_unix_secs();
+                if let Some(f) = self.bypass.lookup(&self.store, &prompt, None, now) {
+                    self.hits.fetch_add(1, Relaxed);
+                    ipc_metrics::lookup(Lookup::Hit);
+                    return Ok(rep(true, 1.0, Some(f.entry.response), Instant::now()));
+                }
+            }
+            self.openrouter
+                .fetch_embedding(&prompt)
+                .await
+                .map_err(|e| {
+                    ipc_metrics::lookup(Lookup::Error);
+                    if e.is_client_error() {
+                        bad_req(e.to_string())
+                    } else {
+                        internal(e)
+                    }
+                })?
+        };
+        let chunk_bytes = None;
+        self.lookup(LookupReq {
+            prompt,
+            embedding: emb,
+            threshold,
+            chunk_bytes,
+        })
     }
 
     pub(crate) fn store(&self, req: StoreReq) -> Result<(), IpcErr> {
