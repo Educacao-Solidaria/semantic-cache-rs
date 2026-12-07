@@ -47,6 +47,8 @@ use std::time::Duration;
 use semantic_cache_ipc::server::Limits;
 use serde::Deserialize;
 
+use crate::adaptive_threshold::AdaptiveThresholdConfig;
+
 /// Variável com o caminho do arquivo TOML.
 pub const CONFIG_PATH_VAR: &str = "SEMCACHE_CONFIG";
 
@@ -94,11 +96,15 @@ pub struct SimilarityConfig {
     /// Score mínimo para um cache hit (mesmo nome e padrão de
     /// `SimilarityThreshold::min_score` no crate de domínio).
     pub min_score: f32,
+    pub adaptive: AdaptiveThresholdConfig,
 }
 
 impl Default for SimilarityConfig {
     fn default() -> Self {
-        Self { min_score: 0.92 }
+        Self {
+            min_score: 0.92,
+            adaptive: AdaptiveThresholdConfig::default(),
+        }
     }
 }
 
@@ -394,6 +400,22 @@ impl Config {
             &mut self.cache.default_ttl_secs,
         )?;
         override_from(env, "SEMCACHE_MIN_SCORE", &mut self.similarity.min_score)?;
+        let ad = &mut self.similarity.adaptive;
+        override_from(env, "SEMCACHE_ADAPTIVE_ENABLED", &mut ad.enabled)?;
+        override_from(
+            env,
+            "SEMCACHE_ADAPTIVE_MIN_THRESHOLD",
+            &mut ad.min_threshold,
+        )?;
+        override_from(
+            env,
+            "SEMCACHE_ADAPTIVE_MAX_THRESHOLD",
+            &mut ad.max_threshold,
+        )?;
+        override_from(env, "SEMCACHE_ADAPTIVE_SHORT_TOKENS", &mut ad.short_tokens)?;
+        override_from(env, "SEMCACHE_ADAPTIVE_LONG_TOKENS", &mut ad.long_tokens)?;
+        override_from(env, "SEMCACHE_ADAPTIVE_CURVE", &mut ad.curve)?;
+        override_from(env, "SEMCACHE_ADAPTIVE_APPLY_FLOOR", &mut ad.apply_floor)?;
         override_from(env, "SEMCACHE_MEMORY_MAX_BYTES", &mut self.memory.max_bytes)?;
         override_from(
             env,
@@ -463,6 +485,10 @@ impl Config {
                 "similarity.min_score deve estar em (0, 1]",
             ));
         }
+        self.similarity
+            .adaptive
+            .validate()
+            .map_err(ConfigError::Invalid)?;
         let persistence = &self.persistence;
         if persistence
             .path
