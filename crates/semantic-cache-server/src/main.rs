@@ -80,7 +80,7 @@ async fn run(config: &Config) -> Result<(), Box<dyn Error>> {
     };
     let cache = Arc::new(ServerCache::new(config, budget.clone(), sled.clone())?);
     let _ = budget.set_evictor(&cache);
-    let http = bind_http(config, budget, sled.clone()).await?;
+    let http = bind_http(config, budget, sled.clone(), Arc::clone(&cache)).await?;
     info!(path = %config.ipc.socket_path.display(), "ipc no ar");
     #[cfg(unix)]
     if semantic_cache_ipc::server::in_shared_dir(&config.ipc.socket_path) {
@@ -160,6 +160,7 @@ async fn bind_http(
     config: &Config,
     budget: MemoryBudget,
     store: Option<Arc<SledStore>>,
+    cache: Arc<semantic_cache_server::dispatch::ServerCache>,
 ) -> Result<Option<(TcpListener, Router)>, Box<dyn Error>> {
     if !config.http.enabled {
         return Ok(None);
@@ -170,6 +171,8 @@ async fn bind_http(
         warn!(%addr, "api de depuração fora do loopback: expõe o conteúdo do cache");
     }
     info!(%addr, "api http de depuração no ar");
-    let app = http::with_limits(http::routes(store, budget), &config.http);
+    let routes =
+        http::routes(store, budget).merge(semantic_cache_server::http_cache::routes(cache));
+    let app = http::with_limits(routes, &config.http);
     Ok(Some((listener, app)))
 }
