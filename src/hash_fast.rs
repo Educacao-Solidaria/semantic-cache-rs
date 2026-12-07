@@ -234,6 +234,20 @@ impl FastHashBypass {
         removed
     }
 
+    pub fn invalidate_keys(&self, keys: &std::collections::HashSet<String>) -> usize {
+        if keys.is_empty() {
+            return 0;
+        }
+        let mut removed = 0usize;
+        self.buckets.retain(|_, bucket| {
+            let before = bucket.len();
+            bucket.retain(|s| !keys.contains(&s.key));
+            removed += before - bucket.len();
+            !bucket.is_empty()
+        });
+        removed
+    }
+
     #[must_use]
     pub fn len(&self) -> usize {
         self.buckets.iter().map(|entry| entry.value().len()).sum()
