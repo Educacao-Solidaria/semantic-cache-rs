@@ -7,6 +7,7 @@ pub mod codec;
 pub mod domain;
 pub mod error;
 pub mod eviction;
+pub mod hash_fast;
 pub mod index;
 pub mod math;
 pub mod mcp;
@@ -21,6 +22,7 @@ pub use codec::{
 };
 pub use error::{CacheError, CacheResult};
 pub use eviction::{EvictionPolicy, LfuPolicy, LfuStore, LruPolicy, LruStore};
+pub use hash_fast::{prompt_hash, xxhash64, FastBypassStats, FastHashBypass, FastHit};
 pub use index::{HnswConfig, HnswIndex, KnnIndex, SearchHit, SpaceMetric, VectorIndex};
 pub use math::{CosineDistance, NormalizedVector};
 pub use metric::{
