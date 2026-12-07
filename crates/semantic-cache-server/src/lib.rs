@@ -5,6 +5,7 @@
 //! as métricas no formato do Prometheus.
 
 pub mod accumulator;
+pub mod adaptive_threshold;
 pub mod alloc;
 pub mod archive;
 pub mod build_info;

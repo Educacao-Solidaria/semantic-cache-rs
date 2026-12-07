@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use tokio::io::AsyncWriteExt;
 
+use crate::adaptive_threshold::AdaptiveThreshold;
 use crate::config::Config;
 use crate::memory::{Evictor, MemoryBudget, Reservation};
 use crate::persistence::SledStore;
@@ -65,6 +66,7 @@ fn internal<E: std::fmt::Display>(e: E) -> IpcErr {
 pub struct ServerCache {
     ttl: u64,
     min: f32,
+    adaptive: AdaptiveThreshold,
     budget: MemoryBudget,
     sled: OptSled,
     store: DashMapStore,
@@ -81,10 +83,13 @@ impl ServerCache {
     /// [`CacheError`] se `max_capacity == 0` ou a leitura inicial do `sled` falhar.
     pub fn new(cfg: &Config, budget: MemoryBudget, sled: OptSled) -> Result<Self, CacheError> {
         let cap = cfg.cache.max_capacity;
+        let adaptive = AdaptiveThreshold::new(cfg.similarity.adaptive)
+            .map_err(|m| CacheError::Internal(m.into()))?;
         let state = RwLock::new((None, LruPolicy::try_with_capacity(cap)?, HashMap::new()));
         let c = Self {
             ttl: cfg.cache.default_ttl_secs,
             min: cfg.similarity.min_score,
+            adaptive,
             budget,
             sled,
             store: DashMapStore::with_capacity(cap),
@@ -173,7 +178,12 @@ impl ServerCache {
         let t0 = Instant::now();
         let res = (|| -> Result<LookupReply, IpcErr> {
             let vec = self.prep_vec(req.embedding)?;
-            let min = req.threshold.unwrap_or(self.min);
+            if let Some(t) = req.threshold {
+                if !t.is_finite() || !(0.0..=1.0).contains(&t) {
+                    return Err(bad_req("threshold inválido"));
+                }
+            }
+            let min = self.adaptive.resolve(&req.prompt, req.threshold, self.min);
             if !min.is_finite() || !(0.0..=1.0).contains(&min) {
                 return Err(bad_req("threshold inválido"));
             }
