@@ -12,6 +12,7 @@ pub mod index;
 pub mod math;
 pub mod mcp;
 pub mod metric;
+pub mod snapshot;
 pub mod storage;
 pub mod threshold;
 pub mod ttl;
@@ -28,6 +29,7 @@ pub use math::{CosineDistance, NormalizedVector};
 pub use metric::{
     CosineSimilarity, DistanceMetric, DotProduct, EuclideanDistance, SimilarityCalculator,
 };
+pub use snapshot::{SnapshotMeta, SnapshotRecord, VectorSnapshot};
 pub use storage::{CacheStore, DashMapStore, InMemoryStore, StoreStats};
 pub use threshold::{MatchLevel, SimilarityThresholdConfig};
 pub use ttl::{system_unix_secs, TtlConfig, TtlManager, TtlPurgeTarget, TtlStats};

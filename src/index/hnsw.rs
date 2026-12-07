@@ -137,6 +137,13 @@ impl HnswIndex {
             .map(|&id| self.nodes[id].vector.as_slice())
     }
 
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &[f32])> {
+        self.nodes
+            .iter()
+            .filter(|n| n.active)
+            .map(|n| (n.key.as_str(), n.vector.as_slice()))
+    }
+
     pub fn clear(&mut self) {
         self.nodes.clear();
         self.free_slots.clear();
