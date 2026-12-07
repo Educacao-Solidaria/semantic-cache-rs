@@ -36,7 +36,8 @@ pub use ttl::{system_unix_secs, TtlConfig, TtlManager, TtlPurgeTarget, TtlStats}
 
 pub use domain::{CacheEntry, Metadata, SimilarityThreshold, Vector, VectorBatch, VectorError};
 pub use mcp::{
-    lookup_vector_cache, LookupRequest, LookupResponse, LookupToolOutput, McpCallToolRequest,
-    McpCallToolResult, McpContent, McpToolDefinition, McpToolError, SemanticCacheEngine,
-    SemanticCacheLookupTool, StoreRequest, StoreResponse, SEMANTIC_CACHE_LOOKUP_TOOL,
+    lookup_vector_cache, store_vector_cache, LookupRequest, LookupResponse, LookupToolOutput,
+    McpCallToolRequest, McpCallToolResult, McpContent, McpToolDefinition, McpToolError,
+    SemanticCacheEngine, SemanticCacheLookupTool, SemanticCacheStoreTool, StoreRequest,
+    StoreResponse, StoreToolOutput, SEMANTIC_CACHE_LOOKUP_TOOL, SEMANTIC_CACHE_STORE_TOOL,
 };
