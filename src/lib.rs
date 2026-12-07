@@ -12,6 +12,7 @@ pub mod mcp;
 pub mod metric;
 pub mod storage;
 pub mod threshold;
+pub mod ttl;
 
 pub use codec::{
     deserialize_entry, deserialize_vector, serialize_entry, serialize_vector, BinaryCodec,
@@ -25,6 +26,7 @@ pub use metric::{
 };
 pub use storage::{CacheStore, DashMapStore, InMemoryStore, StoreStats};
 pub use threshold::{MatchLevel, SimilarityThresholdConfig};
+pub use ttl::{system_unix_secs, TtlConfig, TtlManager, TtlPurgeTarget, TtlStats};
 
 pub use domain::{CacheEntry, Metadata, SimilarityThreshold, Vector, VectorBatch, VectorError};
 pub use mcp::{LookupRequest, LookupResponse, SemanticCacheEngine, StoreRequest, StoreResponse};
