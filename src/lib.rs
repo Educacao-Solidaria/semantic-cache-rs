@@ -8,6 +8,7 @@ pub mod domain;
 pub mod error;
 pub mod eviction;
 pub mod hash_fast;
+pub mod hybrid_score;
 pub mod index;
 pub mod invalidation;
 pub mod math;
@@ -27,6 +28,10 @@ pub use codec::{
 pub use error::{CacheError, CacheResult};
 pub use eviction::{EvictionPolicy, LfuPolicy, LfuStore, LruPolicy, LruStore};
 pub use hash_fast::{prompt_hash, xxhash64, FastBypassStats, FastHashBypass, FastHit};
+pub use hybrid_score::{
+    lookup_hybrid, rank_hybrid_candidates, score_hybrid, HybridCandidate, HybridLookupResult,
+    HybridScoreBreakdown, HybridScoreConfig,
+};
 pub use index::{HnswConfig, HnswIndex, KnnIndex, SearchHit, SpaceMetric, VectorIndex};
 pub use invalidation::{
     invalidate_selective, matches_glob, InvalidationCriteria, InvalidationReport, KeyPattern,
