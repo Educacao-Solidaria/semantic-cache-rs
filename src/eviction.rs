@@ -1,7 +1,9 @@
 //! Políticas de despejo em memória para controle de capacidade do cache.
 
+pub mod lfu;
 pub mod lru;
 
+pub use lfu::{LfuPolicy, LfuStore};
 pub use lru::{LruPolicy, LruStore};
 
 /// Contrato comum para políticas de seleção de vítimas em memória (LRU, LFU, etc.).
