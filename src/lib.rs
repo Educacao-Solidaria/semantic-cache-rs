@@ -14,6 +14,7 @@ pub mod math;
 pub mod mcp;
 pub mod metadata_filter;
 pub mod metric;
+pub mod sliding_window;
 pub mod snapshot;
 pub mod storage;
 pub mod threshold;
@@ -34,6 +35,11 @@ pub use math::{CosineDistance, NormalizedVector};
 pub use metadata_filter::{search_filtered, MetadataFilter, MetadataRegistry, ModelMatchMode};
 pub use metric::{
     CosineSimilarity, DistanceMetric, DotProduct, EuclideanDistance, SimilarityCalculator,
+};
+pub use sliding_window::{
+    match_sliding_windows, match_windows_filtered, segment_text, segment_with_meter,
+    SlidingMatchResult, SlidingWindowConfig, TokenMeter, WhitespaceMeter, WindowEmbedder,
+    WindowMatch, WindowSlice,
 };
 pub use snapshot::{SnapshotMeta, SnapshotRecord, VectorSnapshot};
 pub use storage::{CacheStore, DashMapStore, InMemoryStore, StoreStats};
