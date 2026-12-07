@@ -1,0 +1,93 @@
+//! Rotas HTTP REST JSON de consulta (`POST /cache/lookup`) e gravação
+//! (`POST /cache/store`) respaldadas por [`ServerCache`].
+
+use std::sync::Arc;
+
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use axum::{Json, Router};
+use semantic_cache_ipc::frame::code;
+use semantic_cache_ipc::metrics::{self as ipc_metrics, Lookup};
+use serde_json::json;
+
+use crate::dispatch::{IpcErr, LookupReq, ServerCache, StoreReq};
+
+/// Rotas `POST /cache/lookup` e `POST /cache/store` para combinar com [`crate::http::routes`].
+pub fn routes(cache: Arc<ServerCache>) -> Router {
+    Router::new()
+        .route("/cache/lookup", post(lookup))
+        .route("/cache/store", post(store))
+        .with_state(cache)
+}
+
+async fn lookup(State(cache): State<Arc<ServerCache>>, body: Bytes) -> Response {
+    let Ok(req) = serde_json::from_slice::<LookupReq>(&body) else {
+        ipc_metrics::lookup(Lookup::Error);
+        return api_err(&IpcErr(code::BAD_REQUEST, "LOOKUP_REQ ilegível".into()));
+    };
+    match tokio::task::spawn_blocking(move || cache.lookup(req)).await {
+        Ok(Ok(reply)) => (StatusCode::OK, Json(reply)).into_response(),
+        Ok(Err(err)) => api_err(&err),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+async fn store(State(cache): State<Arc<ServerCache>>, body: Bytes) -> Response {
+    let Ok(req) = serde_json::from_slice::<StoreReq>(&body) else {
+        return api_err(&IpcErr(code::BAD_REQUEST, "STORE_REQ ilegível".into()));
+    };
+    match tokio::task::spawn_blocking(move || cache.store(req)).await {
+        Ok(Ok(())) => (StatusCode::OK, Json(json!({ "stored": true }))).into_response(),
+        Ok(Err(err)) => api_err(&err),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+fn api_err(err: &IpcErr) -> Response {
+    let status = match err.0 {
+        code::BAD_REQUEST => StatusCode::BAD_REQUEST,
+        code::OVERLOADED => StatusCode::SERVICE_UNAVAILABLE,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    (status, Json(json!({ "code": err.0, "message": err.1 }))).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::{to_bytes, Body};
+    use axum::http::Request;
+    use serde_json::Value;
+    use tower::ServiceExt;
+
+    use super::*;
+    use crate::config::Config;
+    use crate::memory::MemoryBudget;
+
+    #[tokio::test]
+    async fn api_err_maps_status_and_rejects_malformed_store_without_echo() {
+        for (c, expected) in [
+            (code::BAD_REQUEST, StatusCode::BAD_REQUEST),
+            (code::OVERLOADED, StatusCode::SERVICE_UNAVAILABLE),
+            (code::INTERNAL, StatusCode::INTERNAL_SERVER_ERROR),
+        ] {
+            let res = api_err(&IpcErr(c, "msg".into()));
+            assert_eq!(res.status(), expected);
+        }
+        let cfg = Config::default();
+        let budget = MemoryBudget::new(&cfg.memory).unwrap();
+        let app = routes(Arc::new(ServerCache::new(&cfg, budget, None).unwrap()));
+        let req = Request::post("/cache/store")
+            .body(Body::from("segredo invalido"))
+            .unwrap();
+        let res = app.oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        let val: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(
+            val["code"] == "bad_request" && !val["message"].as_str().unwrap().contains("segredo")
+        );
+    }
+}

@@ -11,6 +11,7 @@ pub mod config;
 pub mod dispatch;
 pub mod group_commit;
 pub mod http;
+pub mod http_cache;
 pub mod logging;
 pub mod memory;
 pub mod metrics;

@@ -29,31 +29,31 @@ type State = (Option<HnswIndex>, LruPolicy, Resv);
 const BAD_EMB: &str = "embedding não finito ou de norma zero";
 
 #[derive(Deserialize)]
-struct LookupReq {
-    prompt: String,
-    embedding: Vec<f32>,
-    threshold: Option<f32>,
-    chunk_bytes: Option<u64>,
+pub(crate) struct LookupReq {
+    pub(crate) prompt: String,
+    pub(crate) embedding: Vec<f32>,
+    pub(crate) threshold: Option<f32>,
+    pub(crate) chunk_bytes: Option<u64>,
 }
 
 #[derive(Deserialize)]
-struct StoreReq {
-    prompt: String,
-    response: String,
-    embedding: Vec<f32>,
-    ttl_seconds: Option<u64>,
+pub(crate) struct StoreReq {
+    pub(crate) prompt: String,
+    pub(crate) response: String,
+    pub(crate) embedding: Vec<f32>,
+    pub(crate) ttl_seconds: Option<u64>,
 }
 
 #[derive(Serialize)]
-struct LookupReply {
-    hit: bool,
-    score: f32,
+pub(crate) struct LookupReply {
+    pub(crate) hit: bool,
+    pub(crate) score: f32,
     #[serde(skip_serializing_if = "Option::is_none")]
-    cached_response: Option<String>,
-    latency_micros: i64,
+    pub(crate) cached_response: Option<String>,
+    pub(crate) latency_micros: i64,
 }
 
-struct IpcErr(&'static str, String);
+pub(crate) struct IpcErr(pub(crate) &'static str, pub(crate) String);
 fn bad_req(m: impl Into<String>) -> IpcErr {
     IpcErr(code::BAD_REQUEST, m.into())
 }
@@ -169,7 +169,7 @@ impl ServerCache {
         Ok(())
     }
 
-    fn lookup(&self, req: LookupReq) -> Result<LookupReply, IpcErr> {
+    pub(crate) fn lookup(&self, req: LookupReq) -> Result<LookupReply, IpcErr> {
         let t0 = Instant::now();
         let res = (|| -> Result<LookupReply, IpcErr> {
             let vec = self.prep_vec(req.embedding)?;
@@ -214,7 +214,7 @@ impl ServerCache {
         res
     }
 
-    fn store(&self, req: StoreReq) -> Result<(), IpcErr> {
+    pub(crate) fn store(&self, req: StoreReq) -> Result<(), IpcErr> {
         if req.prompt.trim().is_empty() || req.response.is_empty() {
             return Err(bad_req("STORE_REQ ilegível"));
         }
