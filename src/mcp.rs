@@ -7,8 +7,12 @@ use serde_json::Value;
 use thiserror::Error;
 
 pub mod lookup;
+pub mod store;
 pub use lookup::{
     lookup_vector_cache, LookupToolOutput, SemanticCacheLookupTool, SEMANTIC_CACHE_LOOKUP_TOOL,
+};
+pub use store::{
+    store_vector_cache, SemanticCacheStoreTool, StoreToolOutput, SEMANTIC_CACHE_STORE_TOOL,
 };
 
 /// Requisição para a ferramenta MCP `semantic_cache_lookup`.
