@@ -13,6 +13,7 @@ pub mod group_commit;
 pub mod http;
 pub mod http_cache;
 pub mod logging;
+pub mod mcp_stdio;
 pub mod memory;
 pub mod metrics;
 pub mod persistence;
