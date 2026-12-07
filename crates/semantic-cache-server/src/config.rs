@@ -48,6 +48,7 @@ use semantic_cache_ipc::server::Limits;
 use serde::Deserialize;
 
 use crate::adaptive_threshold::AdaptiveThresholdConfig;
+use crate::openrouter_client::OpenRouterConfig;
 
 /// Variável com o caminho do arquivo TOML.
 pub const CONFIG_PATH_VAR: &str = "SEMCACHE_CONFIG";
@@ -57,6 +58,7 @@ pub const CONFIG_PATH_VAR: &str = "SEMCACHE_CONFIG";
 pub struct Config {
     pub cache: CacheConfig,
     pub similarity: SimilarityConfig,
+    pub openrouter: OpenRouterConfig,
     pub memory: MemoryConfig,
     pub persistence: PersistenceConfig,
     pub log: LogConfig,
@@ -416,6 +418,20 @@ impl Config {
         override_from(env, "SEMCACHE_ADAPTIVE_LONG_TOKENS", &mut ad.long_tokens)?;
         override_from(env, "SEMCACHE_ADAPTIVE_CURVE", &mut ad.curve)?;
         override_from(env, "SEMCACHE_ADAPTIVE_APPLY_FLOOR", &mut ad.apply_floor)?;
+        let or = &mut self.openrouter;
+        override_from(env, "SEMCACHE_OPENROUTER_ENABLED", &mut or.enabled)?;
+        if let Some(url) = env("SEMCACHE_OPENROUTER_BASE_URL") {
+            url.trim().clone_into(&mut or.base_url);
+        }
+        if let Some(model) = env("SEMCACHE_OPENROUTER_MODEL") {
+            model.trim().clone_into(&mut or.model);
+        }
+        if let Some(key) = env("OPENROUTER_API_KEY") {
+            let trimmed = key.trim();
+            or.api_key = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+        }
+        override_from(env, "SEMCACHE_OPENROUTER_TIMEOUT_MS", &mut or.timeout_ms)?;
+        override_from(env, "SEMCACHE_OPENROUTER_MAX_RETRIES", &mut or.max_retries)?;
         override_from(env, "SEMCACHE_MEMORY_MAX_BYTES", &mut self.memory.max_bytes)?;
         override_from(
             env,
@@ -489,6 +505,7 @@ impl Config {
             .adaptive
             .validate()
             .map_err(ConfigError::Invalid)?;
+        self.openrouter.validate().map_err(ConfigError::Invalid)?;
         let persistence = &self.persistence;
         if persistence
             .path
