@@ -3,8 +3,10 @@
 use crate::domain::Vector;
 use crate::error::CacheError;
 
+pub mod hnsw;
 pub mod knn;
 
+pub use hnsw::{HnswConfig, HnswIndex};
 pub use knn::KnnIndex;
 
 /// Resultado ranqueado de uma busca vetorial (maior `score` = maior proximidade).

@@ -21,7 +21,7 @@ pub use codec::{
 };
 pub use error::{CacheError, CacheResult};
 pub use eviction::{EvictionPolicy, LfuPolicy, LfuStore, LruPolicy, LruStore};
-pub use index::{KnnIndex, SearchHit, SpaceMetric, VectorIndex};
+pub use index::{HnswConfig, HnswIndex, KnnIndex, SearchHit, SpaceMetric, VectorIndex};
 pub use math::{CosineDistance, NormalizedVector};
 pub use metric::{
     CosineSimilarity, DistanceMetric, DotProduct, EuclideanDistance, SimilarityCalculator,
