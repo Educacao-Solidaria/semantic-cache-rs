@@ -35,4 +35,8 @@ pub use threshold::{MatchLevel, SimilarityThresholdConfig};
 pub use ttl::{system_unix_secs, TtlConfig, TtlManager, TtlPurgeTarget, TtlStats};
 
 pub use domain::{CacheEntry, Metadata, SimilarityThreshold, Vector, VectorBatch, VectorError};
-pub use mcp::{LookupRequest, LookupResponse, SemanticCacheEngine, StoreRequest, StoreResponse};
+pub use mcp::{
+    lookup_vector_cache, LookupRequest, LookupResponse, LookupToolOutput, McpCallToolRequest,
+    McpCallToolResult, McpContent, McpToolDefinition, McpToolError, SemanticCacheEngine,
+    SemanticCacheLookupTool, StoreRequest, StoreResponse, SEMANTIC_CACHE_LOOKUP_TOOL,
+};
