@@ -248,3 +248,63 @@ pub fn lookup_vector_cache<I: VectorIndex + ?Sized>(
     }
     Ok(reply(false, 0.0, None, t0))
 }
+
+/// Busca semântica com filtro por organização (`tenant_id`), modelo de destino e tags.
+///
+/// # Errors
+/// Retorna [`CacheError`] em conflito de `tenant_id`, vetor inválido ou falha no store.
+#[allow(clippy::too_many_arguments)]
+pub fn lookup_filtered<I: VectorIndex + ?Sized>(
+    index: &I,
+    store: &DashMapStore,
+    bypass: &FastHashBypass,
+    registry: &crate::metadata_filter::MetadataRegistry,
+    req: &LookupRequest,
+    filter: &crate::metadata_filter::MetadataFilter,
+    threshold: SimilarityThreshold,
+    now_secs: u64,
+) -> Result<LookupResponse, CacheError> {
+    let t0 = Instant::now();
+    let mut eff = filter.clone();
+    match (&filter.tenant_id, &req.tenant_id) {
+        (Some(ft), Some(rt)) if ft != rt => {
+            return Err(CacheError::Internal("conflito de tenant_id".into()))
+        }
+        (None, rt) => eff.tenant_id = Some(rt.clone().unwrap_or_default()),
+        _ => {}
+    }
+    let b_tenant = eff.tenant_id.as_deref().filter(|t| !t.is_empty());
+    if let Some(fast) = bypass.lookup(store, &req.prompt, b_tenant, now_secs) {
+        if registry.matches(&fast.key, &eff) {
+            let hit = threshold.is_hit(1.0);
+            return Ok(reply(hit, 1.0, hit.then_some(fast.entry.response), t0));
+        }
+    }
+    for key in registry.prompt_candidates(&req.prompt, b_tenant, &eff) {
+        if let Ok(Some(entry)) = store.get_fresh(&key, now_secs) {
+            if entry.prompt == req.prompt {
+                let hit = threshold.is_hit(1.0);
+                return Ok(reply(hit, 1.0, hit.then_some(entry.response), t0));
+            }
+        }
+    }
+    let total = index.len();
+    for k in [16usize.min(total), total] {
+        let hits =
+            crate::metadata_filter::search_filtered(index, &req.embedding, k, registry, &eff)?;
+        for cand in &hits {
+            match store.get_fresh(&cand.key, now_secs) {
+                Ok(Some(e)) => {
+                    let hit = threshold.is_hit(cand.score);
+                    return Ok(reply(hit, cand.score, hit.then_some(e.response), t0));
+                }
+                Ok(None) | Err(CacheError::TtlExpired(_)) => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        if k >= total {
+            break;
+        }
+    }
+    Ok(reply(false, 0.0, None, t0))
+}

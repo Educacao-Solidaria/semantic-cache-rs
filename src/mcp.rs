@@ -9,10 +9,12 @@ use thiserror::Error;
 pub mod lookup;
 pub mod store;
 pub use lookup::{
-    lookup_vector_cache, LookupToolOutput, SemanticCacheLookupTool, SEMANTIC_CACHE_LOOKUP_TOOL,
+    lookup_filtered, lookup_vector_cache, LookupToolOutput, SemanticCacheLookupTool,
+    SEMANTIC_CACHE_LOOKUP_TOOL,
 };
 pub use store::{
-    store_vector_cache, SemanticCacheStoreTool, StoreToolOutput, SEMANTIC_CACHE_STORE_TOOL,
+    store_vector_cache, store_with_metadata, SemanticCacheStoreTool, StoreToolOutput,
+    SEMANTIC_CACHE_STORE_TOOL,
 };
 
 /// Requisição para a ferramenta MCP `semantic_cache_lookup`.

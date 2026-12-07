@@ -11,6 +11,7 @@ pub mod hash_fast;
 pub mod index;
 pub mod math;
 pub mod mcp;
+pub mod metadata_filter;
 pub mod metric;
 pub mod snapshot;
 pub mod storage;
@@ -26,6 +27,7 @@ pub use eviction::{EvictionPolicy, LfuPolicy, LfuStore, LruPolicy, LruStore};
 pub use hash_fast::{prompt_hash, xxhash64, FastBypassStats, FastHashBypass, FastHit};
 pub use index::{HnswConfig, HnswIndex, KnnIndex, SearchHit, SpaceMetric, VectorIndex};
 pub use math::{CosineDistance, NormalizedVector};
+pub use metadata_filter::{search_filtered, MetadataFilter, MetadataRegistry, ModelMatchMode};
 pub use metric::{
     CosineSimilarity, DistanceMetric, DotProduct, EuclideanDistance, SimilarityCalculator,
 };
@@ -36,8 +38,9 @@ pub use ttl::{system_unix_secs, TtlConfig, TtlManager, TtlPurgeTarget, TtlStats}
 
 pub use domain::{CacheEntry, Metadata, SimilarityThreshold, Vector, VectorBatch, VectorError};
 pub use mcp::{
-    lookup_vector_cache, store_vector_cache, LookupRequest, LookupResponse, LookupToolOutput,
-    McpCallToolRequest, McpCallToolResult, McpContent, McpToolDefinition, McpToolError,
-    SemanticCacheEngine, SemanticCacheLookupTool, SemanticCacheStoreTool, StoreRequest,
-    StoreResponse, StoreToolOutput, SEMANTIC_CACHE_LOOKUP_TOOL, SEMANTIC_CACHE_STORE_TOOL,
+    lookup_filtered, lookup_vector_cache, store_vector_cache, store_with_metadata, LookupRequest,
+    LookupResponse, LookupToolOutput, McpCallToolRequest, McpCallToolResult, McpContent,
+    McpToolDefinition, McpToolError, SemanticCacheEngine, SemanticCacheLookupTool,
+    SemanticCacheStoreTool, StoreRequest, StoreResponse, StoreToolOutput,
+    SEMANTIC_CACHE_LOOKUP_TOOL, SEMANTIC_CACHE_STORE_TOOL,
 };

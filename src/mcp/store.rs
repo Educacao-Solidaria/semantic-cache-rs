@@ -260,3 +260,46 @@ pub fn store_vector_cache<I: VectorIndex + ?Sized>(
         total_entries: store.len(),
     })
 }
+
+/// Armazena entrada com [`Metadata`] completo no [`MetadataRegistry`], mantendo rollback atômico
+/// no [`VectorIndex`] e sincronização com `FastHashBypass`.
+///
+/// # Errors
+/// Retorna [`CacheError`] em conflito de `tenant_id`, entrada vazia, vetor inválido ou erro do `store`.
+#[allow(clippy::too_many_arguments)]
+pub fn store_with_metadata<I: VectorIndex + ?Sized>(
+    index: &mut I,
+    store: &DashMapStore,
+    bypass: &FastHashBypass,
+    registry: &crate::metadata_filter::MetadataRegistry,
+    key: String,
+    req: &StoreRequest,
+    mut metadata: crate::domain::Metadata,
+    now_secs: u64,
+) -> Result<StoreResponse, CacheError> {
+    if let Some(rt) = &req.tenant_id {
+        if metadata.tenant_id.is_empty() {
+            metadata.tenant_id = rt.clone();
+        } else if metadata.tenant_id != *rt {
+            return Err(CacheError::Internal(
+                "conflito de tenant_id entre StoreRequest e Metadata".into(),
+            ));
+        }
+    }
+    let mut scoped_req = req.clone();
+    if scoped_req.tenant_id.is_none() && !metadata.tenant_id.is_empty() {
+        scoped_req.tenant_id = Some(metadata.tenant_id.clone());
+    }
+    let resp = store_vector_cache(
+        index,
+        store,
+        bypass,
+        None,
+        key.clone(),
+        &scoped_req,
+        now_secs,
+    )?;
+    registry.register(&key, metadata);
+    registry.index_prompt(&key, &req.prompt, scoped_req.tenant_id.as_deref());
+    Ok(resp)
+}
