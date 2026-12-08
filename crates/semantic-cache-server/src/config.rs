@@ -37,6 +37,11 @@
 //! listen = "127.0.0.1:8099"
 //! max_body_bytes = 1048576
 //! timeout_ms = 5000
+//!
+//! [fallback]
+//! enabled = true
+//! max_inflight = 1024
+//! lookup_budget_ms = 0
 //! ```
 
 use std::net::SocketAddr;
@@ -48,6 +53,7 @@ use semantic_cache_ipc::server::Limits;
 use serde::Deserialize;
 
 use crate::adaptive_threshold::AdaptiveThresholdConfig;
+use crate::fallback::FallbackConfig;
 use crate::openrouter_client::OpenRouterConfig;
 
 /// Variável com o caminho do arquivo TOML.
@@ -64,6 +70,7 @@ pub struct Config {
     pub log: LogConfig,
     pub ipc: IpcConfig,
     pub http: HttpConfig,
+    pub fallback: FallbackConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -480,6 +487,11 @@ impl Config {
             &mut http.max_body_bytes,
         )?;
         override_from(env, "SEMCACHE_HTTP_TIMEOUT_MS", &mut http.timeout_ms)?;
+        let fb = &mut self.fallback;
+        override_from(env, "SEMCACHE_FALLBACK_ENABLED", &mut fb.enabled)?;
+        override_from(env, "SEMCACHE_FALLBACK_MAX_INFLIGHT", &mut fb.max_inflight)?;
+        let budget = &mut fb.lookup_budget_ms;
+        override_from(env, "SEMCACHE_FALLBACK_LOOKUP_BUDGET_MS", budget)?;
         Ok(())
     }
 
@@ -506,6 +518,7 @@ impl Config {
             .validate()
             .map_err(ConfigError::Invalid)?;
         self.openrouter.validate().map_err(ConfigError::Invalid)?;
+        self.fallback.validate().map_err(ConfigError::Invalid)?;
         let persistence = &self.persistence;
         if persistence
             .path

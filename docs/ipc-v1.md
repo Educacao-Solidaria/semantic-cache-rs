@@ -55,6 +55,9 @@ quem criar `/tmp/semantic-cache.sock` antes do cache recebe os prompts e pode de
   correlacione por request_id. O cliente nunca reutiliza um request_id ainda pendente.
 - Dimensão do embedding diferente da do índice: ERROR `bad_request`.
 - Servidor no limite de conexões (CACHRS PR 65): ERROR `overloaded` com request_id 0 e fecha.
+- Fallback gracioso (CACHRS PR 64, `[fallback]`): LOOKUP acima de `max_inflight` simultâneos ou que
+  falharia com `overloaded`/`internal` volta como MISS comum (`hit: false`, `score: 0`; no stream, só
+  o STREAM_END). `bad_request` continua ERROR; framing e chaves não mudam.
 - Mensagem de erro não carrega prompt, resposta nem embedding (podem ser dado do usuário).
 - Receptor não depende de ordem de chave nem de espaço no JSON; float pode vir `1` ou `1.0`.
 
