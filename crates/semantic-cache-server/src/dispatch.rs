@@ -21,6 +21,7 @@ use tokio::io::AsyncWriteExt;
 
 use crate::adaptive_threshold::AdaptiveThreshold;
 use crate::config::Config;
+use crate::fallback::{FallbackPolicy, Reason};
 use crate::memory::{Evictor, MemoryBudget, Reservation};
 use crate::openrouter_client::OpenRouterClient;
 use crate::persistence::SledStore;
@@ -70,6 +71,7 @@ pub struct ServerCache {
     min: f32,
     adaptive: AdaptiveThreshold,
     openrouter: OpenRouterClient,
+    fallback: FallbackPolicy,
     budget: MemoryBudget,
     sled: OptSled,
     store: DashMapStore,
@@ -96,6 +98,7 @@ impl ServerCache {
             min: cfg.similarity.min_score,
             adaptive,
             openrouter,
+            fallback: FallbackPolicy::new(cfg.fallback),
             budget,
             sled,
             store: DashMapStore::with_capacity(cap),
@@ -127,6 +130,42 @@ impl ServerCache {
             c.seq.store(max_seq, Relaxed);
         }
         Ok(c)
+    }
+
+    /// A política de fallback gracioso ([`crate::fallback`]).
+    #[must_use]
+    pub const fn fallback(&self) -> &FallbackPolicy {
+        &self.fallback
+    }
+
+    /// MISS transparente: o gateway segue para o modelo como num MISS comum.
+    /// Conta no `miss_count` do STATS (é o que o cliente recebeu); a métrica
+    /// `semantic_cache_lookups_total` mantém o `error` já registrado.
+    fn fallback_miss(&self, reason: Reason, t0: Instant) -> LookupReply {
+        self.fallback.record(reason);
+        self.misses.fetch_add(1, Relaxed);
+        if reason == Reason::Saturated {
+            ipc_metrics::lookup(Lookup::Miss);
+        }
+        rep(false, 0.0, None, t0)
+    }
+
+    /// LOOKUP sob a política: MISS imediato acima do teto de LOOKUPs
+    /// simultâneos, e MISS no lugar de `overloaded`/`internal`.
+    ///
+    /// # Errors
+    /// [`IpcErr`] de cliente (`bad_request`), ou qualquer um com a política
+    /// desligada.
+    pub(crate) fn guarded_lookup(&self, req: LookupReq) -> Result<LookupReply, IpcErr> {
+        let t0 = Instant::now();
+        let Some(_slot) = self.fallback.try_enter() else {
+            return Ok(self.fallback_miss(Reason::Saturated, t0));
+        };
+        self.lookup(req)
+            .or_else(|e| match self.fallback.absorbs(&e) {
+                Some(r) => Ok(self.fallback_miss(r, t0)),
+                None => Err(e),
+            })
     }
 
     fn prep_vec(&self, raw: Vec<f32>) -> Result<Vector, IpcErr> {
@@ -252,20 +291,26 @@ impl ServerCache {
                     return Ok(rep(true, 1.0, Some(f.entry.response), Instant::now()));
                 }
             }
-            self.openrouter
-                .fetch_embedding(&prompt)
-                .await
-                .map_err(|e| {
-                    ipc_metrics::lookup(Lookup::Error);
-                    if e.is_client_error() {
-                        bad_req(e.to_string())
-                    } else {
-                        internal(e)
-                    }
-                })?
+            let t0 = Instant::now();
+            let fetch = self.openrouter.fetch_embedding(&prompt);
+            let got = match self.fallback.config().budget() {
+                Some(d) => tokio::time::timeout(d, fetch).await.ok(),
+                None => Some(fetch.await),
+            };
+            if let Some(Ok(e)) = got {
+                e
+            } else {
+                ipc_metrics::lookup(Lookup::Error);
+                match got.map(Result::unwrap_err) {
+                    Some(e) if e.is_client_error() => return Err(bad_req(e.to_string())),
+                    Some(e) if !self.fallback.config().enabled => return Err(internal(e)),
+                    Some(_) => return Ok(self.fallback_miss(Reason::Upstream, t0)),
+                    None => return Ok(self.fallback_miss(Reason::Timeout, t0)),
+                }
+            }
         };
         let chunk_bytes = None;
-        self.lookup(LookupReq {
+        self.guarded_lookup(LookupReq {
             prompt,
             embedding: emb,
             threshold,
@@ -353,8 +398,9 @@ impl Dispatcher {
                 let stream = frame.kind == kind::LOOKUP_STREAM_REQ;
                 match parse(body, "LOOKUP_REQ")
                     .inspect_err(|_| ipc_metrics::lookup(Lookup::Error))
-                    .and_then(|q: LookupReq| Ok((chunk_bytes(q.chunk_bytes), self.0.lookup(q)?)))
-                {
+                    .and_then(|q: LookupReq| {
+                        Ok((chunk_bytes(q.chunk_bytes), self.0.guarded_lookup(q)?))
+                    }) {
                     Ok((cb, r)) if stream => {
                         let (s, sc, l) = (r.cached_response.as_deref(), r.score, r.latency_micros);
                         write_stream(conn, id, s, sc, l, cb).await?;
