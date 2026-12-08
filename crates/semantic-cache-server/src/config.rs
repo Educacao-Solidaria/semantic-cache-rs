@@ -38,6 +38,9 @@
 //! max_body_bytes = 1048576
 //! timeout_ms = 5000
 //!
+//! [embedding]
+//! dimensions = [384, 768, 1536, 3072]  # vazio = dimensão única (padrão)
+//!
 //! [fallback]
 //! enabled = true
 //! max_inflight = 1024
@@ -54,6 +57,7 @@ use serde::Deserialize;
 
 use crate::adaptive_threshold::AdaptiveThresholdConfig;
 use crate::fallback::FallbackConfig;
+use crate::multi_dim::EmbeddingConfig;
 use crate::openrouter_client::OpenRouterConfig;
 
 /// Variável com o caminho do arquivo TOML.
@@ -71,6 +75,7 @@ pub struct Config {
     pub ipc: IpcConfig,
     pub http: HttpConfig,
     pub fallback: FallbackConfig,
+    pub embedding: EmbeddingConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -492,6 +497,11 @@ impl Config {
         override_from(env, "SEMCACHE_FALLBACK_MAX_INFLIGHT", &mut fb.max_inflight)?;
         let budget = &mut fb.lookup_budget_ms;
         override_from(env, "SEMCACHE_FALLBACK_LOOKUP_BUDGET_MS", budget)?;
+        let var = "SEMCACHE_EMBEDDING_DIMENSIONS";
+        if let Some(value) = env(var) {
+            self.embedding.dimensions =
+                EmbeddingConfig::parse_list(&value).ok_or(ConfigError::Env { var, value })?;
+        }
         Ok(())
     }
 
@@ -519,6 +529,9 @@ impl Config {
             .map_err(ConfigError::Invalid)?;
         self.openrouter.validate().map_err(ConfigError::Invalid)?;
         self.fallback.validate().map_err(ConfigError::Invalid)?;
+        let expected = self.openrouter.expected_dim;
+        let emb = self.embedding.validate(expected);
+        emb.map_err(ConfigError::Invalid)?;
         let persistence = &self.persistence;
         if persistence
             .path

@@ -54,6 +54,9 @@ quem criar `/tmp/semantic-cache.sock` antes do cache recebe os prompts e pode de
 - Pedidos podem ir em pipeline numa mesma conexão; respostas podem chegar fora de ordem —
   correlacione por request_id. O cliente nunca reutiliza um request_id ainda pendente.
 - Dimensão do embedding diferente da do índice: ERROR `bad_request`.
+- Várias dimensões (CACHRS PR 66, `[embedding] dimensions = [384, 768, 1536, 3072]`): um índice por
+  dimensão listada; fora da lista, `bad_request` `dimensão X não suportada (aceitas: …)`. Vazio
+  (padrão) mantém a dimensão única acima. Framing e chaves não mudam.
 - Servidor no limite de conexões (CACHRS PR 65): ERROR `overloaded` com request_id 0 e fecha.
 - Fallback gracioso (CACHRS PR 64, `[fallback]`): LOOKUP acima de `max_inflight` simultâneos ou que
   falharia com `overloaded`/`internal` volta como MISS comum (`hit: false`, `score: 0`; no stream, só

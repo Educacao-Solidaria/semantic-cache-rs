@@ -1,7 +1,8 @@
 //! Despachante do protocolo binário IPC v1 (`docs/ipc-v1.md`) sobre `semantic-cache-rs`,
 //! `MemoryBudget` e `SledStore`.
 
-use std::collections::HashMap;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::sync::{Arc, PoisonError, RwLock};
@@ -23,12 +24,15 @@ use crate::adaptive_threshold::AdaptiveThreshold;
 use crate::config::Config;
 use crate::fallback::{FallbackPolicy, Reason};
 use crate::memory::{Evictor, MemoryBudget, Reservation};
+use crate::multi_dim::DimPolicy;
 use crate::openrouter_client::OpenRouterClient;
 use crate::persistence::SledStore;
 
 type OptSled = Option<Arc<SledStore>>;
 type Resv = HashMap<String, Reservation>;
-type State = (Option<HnswIndex>, LruPolicy, Resv);
+/// Um índice por dimensão (no modo de dimensão única, no máximo um).
+type Indexes = BTreeMap<usize, HnswIndex>;
+type State = (Indexes, LruPolicy, Resv);
 const BAD_EMB: &str = "embedding não finito ou de norma zero";
 
 #[derive(Deserialize)]
@@ -76,6 +80,7 @@ pub struct ServerCache {
     sled: OptSled,
     store: DashMapStore,
     bypass: FastHashBypass,
+    dims: DimPolicy,
     dim: AtomicUsize,
     state: RwLock<State>,
     hits: AtomicU64,
@@ -92,7 +97,11 @@ impl ServerCache {
             .map_err(|m| CacheError::Internal(m.into()))?;
         let openrouter = OpenRouterClient::new(cfg.openrouter.clone())
             .map_err(|e| CacheError::Internal(e.to_string()))?;
-        let state = RwLock::new((None, LruPolicy::try_with_capacity(cap)?, HashMap::new()));
+        let state = RwLock::new((
+            BTreeMap::new(),
+            LruPolicy::try_with_capacity(cap)?,
+            HashMap::new(),
+        ));
         let c = Self {
             ttl: cfg.cache.default_ttl_secs,
             min: cfg.similarity.min_score,
@@ -103,6 +112,7 @@ impl ServerCache {
             sled,
             store: DashMapStore::with_capacity(cap),
             bypass: FastHashBypass::new(),
+            dims: DimPolicy::new(&cfg.embedding),
             dim: AtomicUsize::new(0),
             state,
             hits: AtomicU64::new(0),
@@ -169,10 +179,8 @@ impl ServerCache {
     }
 
     fn prep_vec(&self, raw: Vec<f32>) -> Result<Vector, IpcErr> {
-        let d = self.dim.load(Acquire);
-        if d != 0 && raw.len() != d {
-            return Err(bad_req(format!("dimensão {} ≠ {d}", raw.len())));
-        }
+        let cur = self.dim.load(Acquire);
+        self.dims.check(raw.len(), cur).map_err(bad_req)?;
         let n = raw.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>();
         if raw.is_empty() || raw.iter().any(|x| !x.is_finite()) || !(n > 0.0 && n.is_finite()) {
             return Err(bad_req(BAD_EMB));
@@ -180,8 +188,10 @@ impl ServerCache {
         Vector::new(raw).map_err(internal)
     }
 
-    fn drop_key(&self, idx: &mut HnswIndex, resv: &mut Resv, key: &str, ev: bool) -> usize {
-        let _ = idx.remove(key);
+    fn drop_key(&self, idx: &mut Indexes, resv: &mut Resv, key: &str, ev: bool) -> usize {
+        for i in idx.values_mut() {
+            let _ = i.remove(key);
+        }
         let _ = (self.store.remove(key), self.bypass.invalidate_key(key));
         if let Some(s) = self.sled.as_deref().filter(|_| ev) {
             let _ = s.remove(key);
@@ -193,21 +203,23 @@ impl ServerCache {
         let mut g = self.state.write().unwrap_or_else(PoisonError::into_inner);
         let (index, lru, resv) = &mut *g;
         let dim = ent.embedding.dim();
-        let idx = if let Some(cur) = index.as_mut() {
-            cur
-        } else {
+        // Sob a trava de escrita: a primeira gravação fixa `dim` (modo único).
+        self.dims
+            .check(dim, self.dim.load(Acquire))
+            .map_err(bad_req)?;
+        if let Entry::Vacant(slot) = index.entry(dim) {
             let h = HnswIndex::with_config(dim, SpaceMetric::Cosine, HnswConfig::default())
                 .map_err(internal)?;
+            slot.insert(h);
             self.dim.store(dim, Release);
-            index.insert(h)
-        };
-        if idx.dimension() != dim {
-            return Err(bad_req(format!("dimensão {dim} ≠ {}", idx.dimension())));
         }
         let own = key.to_owned();
         if let Some(v) = lru.record_insert(own.clone()).filter(|v| v != key) {
-            self.drop_key(idx, resv, &v, ev);
+            self.drop_key(index, resv, &v, ev);
         }
+        let Some(idx) = index.get_mut(&dim) else {
+            return Err(internal("índice ausente"));
+        };
         let up = idx.upsert(own.clone(), &ent.embedding);
         up.map_err(internal)?;
         if let Err(err) = self.store.insert(own.clone(), ent.clone()) {
@@ -239,7 +251,7 @@ impl ServerCache {
                 }
             }
             let st = self.state.read().unwrap_or_else(PoisonError::into_inner);
-            let Some(idx) = st.0.as_ref().filter(|i| !i.is_empty()) else {
+            let Some(idx) = st.0.get(&vec.dim()).filter(|i| !i.is_empty()) else {
                 return Ok(rep(false, 0.0, None, t0));
             };
             let s0 = Instant::now();
@@ -358,9 +370,7 @@ impl Evictor for ServerCache {
         let mut freed = 0;
         while freed < bytes {
             let Some(v) = lru.pop_victim() else { break };
-            if let Some(idx) = index.as_mut() {
-                freed += self.drop_key(idx, resv, &v, true);
-            }
+            freed += self.drop_key(index, resv, &v, true);
         }
     }
 }

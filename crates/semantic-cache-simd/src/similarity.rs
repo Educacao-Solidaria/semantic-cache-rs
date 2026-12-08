@@ -208,7 +208,7 @@ mod tests {
 
     /// Comprimentos que passam por todo caminho dos kernels — laço de 32/16
     /// floats, passos de 8/4 e cauda (AVX2/NEON) — e dimensões de embedding.
-    const LENS: [usize; 13] = [0, 1, 7, 8, 9, 15, 31, 32, 33, 71, 384, 1536, 3073];
+    const LENS: [usize; 15] = [0, 1, 7, 8, 9, 15, 31, 32, 33, 71, 384, 768, 1536, 3072, 3073];
 
     #[test]
     fn exact_on_integers_for_every_length_and_alignment() {

@@ -19,6 +19,7 @@ pub mod logging;
 pub mod mcp_stdio;
 pub mod memory;
 pub mod metrics;
+pub mod multi_dim;
 pub mod openrouter_client;
 pub mod persistence;
 pub mod snapshot;
