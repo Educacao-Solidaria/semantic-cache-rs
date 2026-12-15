@@ -6,6 +6,7 @@
 
 pub mod accumulator;
 pub mod adaptive_threshold;
+pub mod admin;
 pub mod alloc;
 pub mod archive;
 pub mod build_info;

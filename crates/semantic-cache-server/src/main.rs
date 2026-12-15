@@ -16,6 +16,9 @@ async fn main() -> ExitCode {
         println!("{}", build_info::version_line());
         return ExitCode::SUCCESS;
     }
+    if std::env::args().nth(1).as_deref() == Some("admin") {
+        return admin().await;
+    }
     let config = match Config::load() {
         Ok(config) => config,
         Err(err) => {
@@ -152,6 +155,40 @@ async fn run(config: &Config) -> Result<(), Box<dyn Error>> {
         store.flush()?;
     }
     Ok(())
+}
+
+/// `admin <comando>` ([`semantic_cache_server::admin`]): sai 0 com a resposta
+/// impressa, 1 se o pedido falhar e 2 em erro de uso ou de configuração.
+async fn admin() -> ExitCode {
+    use semantic_cache_server::admin::{execute, parse_args, USAGE};
+
+    let inv = match parse_args(std::env::args().skip(2)) {
+        Ok(inv) => inv,
+        Err(err) => {
+            eprintln!("{err}\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    let addr = match inv
+        .addr
+        .map_or_else(|| Config::load().map(|c| c.http.listen), Ok)
+    {
+        Ok(addr) => addr,
+        Err(err) => {
+            eprintln!("erro de configuração: {err}");
+            return ExitCode::from(2);
+        }
+    };
+    match execute(&inv, addr).await {
+        Ok(text) => {
+            print!("{text}");
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("admin: {err}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// `--ping`: a prontidão do contrato da imagem, um PING respondido pelo socket

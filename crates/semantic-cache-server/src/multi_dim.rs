@@ -82,6 +82,12 @@ impl DimPolicy {
         !self.allowed.is_empty()
     }
 
+    /// As dimensões configuradas (vazia no modo de dimensão única).
+    #[must_use]
+    pub fn allowed(&self) -> &[usize] {
+        &self.allowed
+    }
+
     /// `Ok` se `dim` é aceita; `current` é a dimensão já fixada no modo de
     /// dimensão única (0 = nenhuma ainda).
     ///
