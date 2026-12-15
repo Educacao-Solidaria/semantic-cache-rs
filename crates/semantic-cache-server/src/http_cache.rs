@@ -7,7 +7,7 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use semantic_cache_ipc::frame::code;
 use semantic_cache_ipc::metrics::{self as ipc_metrics, Lookup};
@@ -15,12 +15,21 @@ use serde_json::json;
 
 use crate::dispatch::{IpcErr, LookupReq, ServerCache, StoreReq};
 
-/// Rotas `POST /cache/lookup` e `POST /cache/store` para combinar com [`crate::http::routes`].
+/// Rotas `POST /cache/lookup`, `POST /cache/store` e `GET /admin/indexes` para combinar com [`crate::http::routes`].
 pub fn routes(cache: Arc<ServerCache>) -> Router {
     Router::new()
         .route("/cache/lookup", post(lookup))
         .route("/cache/store", post(store))
+        .route("/admin/indexes", get(indexes))
         .with_state(cache)
+}
+
+/// Só leitura: os índices por dimensão e os contadores (CLI `admin indexes`).
+async fn indexes(State(cache): State<Arc<ServerCache>>) -> Response {
+    match tokio::task::spawn_blocking(move || cache.admin_snapshot()).await {
+        Ok(snapshot) => Json(snapshot).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
 async fn lookup(State(cache): State<Arc<ServerCache>>, body: Bytes) -> Response {

@@ -77,3 +77,14 @@ Grafana: os identificadores fixos são o grupo `semantic-cache` e os nomes):
   `promtool test rules` (`semantic-cache-alerts.test.yml`: a série que dispara
   e as que não podem), e o teste `the_alert_rules_only_cite_exported_metrics`
   do servidor confere cada métrica, `kind` e `le` citados contra o `/metrics`.
+
+## CLI administrativa
+
+`semantic-cache-server admin <indexes|stats|health> [--addr HOST:PORTA] [--json]`
+(PR 68/100) consulta o processo no ar pela API HTTP de depuração. O endereço
+padrão é o `[http] listen`. A CLI não abre o `sled`, que o servidor mantém
+travado. `indexes` lê `GET /admin/indexes`, só leitura: o modo (`single` ou
+`multi`, PR 66/100), as dimensões aceitas, as entradas de cada índice HNSW e os
+contadores de hit/miss. Códigos de saída: 0 em sucesso, 1 se o pedido falhar
+(API desligada, status diferente de 200, sem resposta em 5 s), 2 em erro de uso
+ou de configuração.

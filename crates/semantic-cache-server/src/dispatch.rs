@@ -21,6 +21,7 @@ use serde_json::{json, Map, Value};
 use tokio::io::AsyncWriteExt;
 
 use crate::adaptive_threshold::AdaptiveThreshold;
+use crate::admin::{AdminSnapshot, IndexInfo};
 use crate::config::Config;
 use crate::fallback::{FallbackPolicy, Reason};
 use crate::memory::{Evictor, MemoryBudget, Reservation};
@@ -140,6 +141,35 @@ impl ServerCache {
             c.seq.store(max_seq, Relaxed);
         }
         Ok(c)
+    }
+
+    /// Os índices por dimensão e os contadores, para `GET /admin/indexes`.
+    #[must_use]
+    pub fn admin_snapshot(&self) -> AdminSnapshot {
+        let indexes = {
+            let st = self.state.read().unwrap_or_else(PoisonError::into_inner);
+            let info = |(&dimension, i): (&usize, &HnswIndex)| IndexInfo {
+                dimension,
+                entries: i.len(),
+            };
+            st.0.iter().map(info).collect()
+        };
+        let (h, m) = (self.hits.load(Relaxed), self.misses.load(Relaxed));
+        #[allow(clippy::cast_precision_loss)]
+        let hit_ratio = h as f64 / (h + m).max(1) as f64;
+        AdminSnapshot {
+            mode: if self.dims.is_multi() {
+                "multi"
+            } else {
+                "single"
+            },
+            allowed_dimensions: self.dims.allowed().to_vec(),
+            indexes,
+            total_entries: self.store.len(),
+            hit_count: h,
+            miss_count: m,
+            hit_ratio,
+        }
     }
 
     /// A política de fallback gracioso ([`crate::fallback`]).
