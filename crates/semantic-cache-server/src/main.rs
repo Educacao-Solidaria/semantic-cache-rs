@@ -16,8 +16,13 @@ async fn main() -> ExitCode {
         println!("{}", build_info::version_line());
         return ExitCode::SUCCESS;
     }
-    if std::env::args().nth(1).as_deref() == Some("admin") {
-        return admin().await;
+    if let Some(sub) = std::env::args().nth(1) {
+        if sub == "admin" {
+            return admin().await;
+        }
+        if sub == "export" || sub == "import" {
+            return semantic_cache_server::export_import::run_cli(&sub);
+        }
     }
     let config = match Config::load() {
         Ok(config) => config,
