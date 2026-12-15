@@ -113,3 +113,15 @@ Além das 9 famílias base do contrato, o servidor expõe em `GET /metrics` e
   misses.
 - `semantic_cache_hit_similarity_score` (`histogram`, buckets `0.70..1.0`, `+Inf`):
   distribuição do score de similaridade nos acertos.
+
+### Spans Dedicados (SIMD, HNSW e Disco)
+
+Com `OtelTracer` habilitado (`[otel].enabled = true`), o `ServerCache` emite
+spans filhos livres de dados do usuário (zero overhead no caminho quente quando
+desligado):
+
+- `cache.simd`: `simd.op` (`normalize`), `embedding.dim`.
+- `cache.hnsw`: `hnsw.op` (`search` / `upsert`), `embedding.dim`,
+  `hnsw.candidates`, `cache.hit`.
+- `cache.disk_io`: `disk.backend` (`sled`), `disk.op` (`put` / `remove`),
+  `disk.bytes`.
