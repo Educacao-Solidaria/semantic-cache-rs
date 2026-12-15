@@ -125,3 +125,10 @@ desligado):
   `hnsw.candidates`, `cache.hit`.
 - `cache.disk_io`: `disk.backend` (`sled`), `disk.op` (`put` / `remove`),
   `disk.bytes`.
+
+## Controle Dinâmico de Nível de Log
+
+`GET /admin/log-level` e `PUT /admin/log-level` (protegidos por loopback na
+API HTTP, PR 84/100) permitem consultar e atualizar a diretiva `EnvFilter` do
+`tracing` em tempo de execução via `tracing_subscriber::reload::Layer`
+(`LogHandle`), sem reiniciar o daemon (retorna `400` para diretivas inválidas).

@@ -245,8 +245,11 @@ async fn bind_http(
         warn!(%addr, "api de depuração fora do loopback: expõe o conteúdo do cache");
     }
     info!(%addr, "api http de depuração no ar");
-    let routes =
+    let mut routes =
         http::routes(store, budget).merge(semantic_cache_server::http_cache::routes(cache));
+    if let Some(handle) = logging::global_handle().cloned() {
+        routes = routes.merge(http::log_routes(handle));
+    }
     let app = http::with_limits(routes, &config.http);
     Ok(Some((listener, app)))
 }
