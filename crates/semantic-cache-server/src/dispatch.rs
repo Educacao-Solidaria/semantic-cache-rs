@@ -29,6 +29,7 @@ use crate::local_embed::LocalEmbedder;
 use crate::memory::{Evictor, MemoryBudget, Reservation};
 use crate::multi_dim::DimPolicy;
 use crate::openrouter_client::OpenRouterClient;
+use crate::otel::{now_nanos, record_disk_io_span, record_hnsw_span, record_simd_span, OtelTracer};
 use crate::persistence::SledStore;
 
 type OptSled = Option<Arc<SledStore>>;
@@ -91,6 +92,7 @@ pub struct ServerCache {
     misses: AtomicU64,
     seq: AtomicU64,
     events: EventBus,
+    tracer: Option<Arc<OtelTracer>>,
 }
 
 impl ServerCache {
@@ -125,6 +127,7 @@ impl ServerCache {
             misses: AtomicU64::new(0),
             seq: AtomicU64::new(0),
             events: EventBus::default(),
+            tracer: None,
         };
         if let Some(s) = &c.sled {
             let (now, mut max_seq, mut full) = (system_unix_secs(), 0u64, false);
@@ -203,6 +206,13 @@ impl ServerCache {
         self
     }
 
+    /// Conecta um [`OtelTracer`] para emitir spans filhos de SIMD, HNSW e disco.
+    #[must_use]
+    pub fn with_tracer(mut self, tracer: Arc<OtelTracer>) -> Self {
+        self.tracer = Some(tracer);
+        self
+    }
+
     /// MISS transparente: o gateway segue para o modelo como num MISS comum.
     /// Conta no `miss_count` do STATS (é o que o cliente recebeu); a métrica
     /// `semantic_cache_lookups_total` mantém o `error` já registrado.
@@ -251,13 +261,19 @@ impl ServerCache {
     }
 
     fn prep_vec(&self, raw: Vec<f32>) -> Result<Vector, IpcErr> {
+        let tr = self.tracer.as_deref().filter(|t| t.is_enabled());
+        let t0 = tr.map_or(0, |_| now_nanos());
+        let dim = raw.len();
         let cur = self.dim.load(Acquire);
-        self.dims.check(raw.len(), cur).map_err(bad_req)?;
+        self.dims.check(dim, cur).map_err(bad_req)?;
         let n = raw.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>();
         if raw.is_empty() || raw.iter().any(|x| !x.is_finite()) || !(n > 0.0 && n.is_finite()) {
+            record_simd_span(tr, None, "normalize", dim, t0, false);
             return Err(bad_req(BAD_EMB));
         }
-        Vector::new(raw).map_err(internal)
+        let res = Vector::new(raw).map_err(internal);
+        record_simd_span(tr, None, "normalize", dim, t0, res.is_ok());
+        res
     }
 
     fn drop_key(&self, idx: &mut Indexes, resv: &mut Resv, key: &str, ev: bool) -> usize {
@@ -266,7 +282,10 @@ impl ServerCache {
         }
         let _ = (self.store.remove(key), self.bypass.invalidate_key(key));
         if let Some(s) = self.sled.as_deref().filter(|_| ev) {
-            let _ = s.remove(key);
+            let tr = self.tracer.as_deref().filter(|t| t.is_enabled());
+            let t0 = tr.map_or(0, |_| now_nanos());
+            let ok = s.remove(key).is_ok();
+            record_disk_io_span(tr, None, "remove", 0, t0, ok);
         }
         resv.remove(key).map_or(0, |r| r.bytes())
     }
@@ -292,7 +311,10 @@ impl ServerCache {
         let Some(idx) = index.get_mut(&dim) else {
             return Err(internal("índice ausente"));
         };
+        let tr = self.tracer.as_deref().filter(|t| t.is_enabled());
+        let t0 = tr.map_or(0, |_| now_nanos());
         let up = idx.upsert(own.clone(), &ent.embedding);
+        record_hnsw_span(tr, None, "upsert", dim, 1, false, t0, up.is_ok());
         up.map_err(internal)?;
         if let Err(err) = self.store.insert(own.clone(), ent.clone()) {
             let _ = (idx.remove(key), lru.remove(key));
@@ -328,6 +350,8 @@ impl ServerCache {
                 return Ok((rep(false, 0.0, None, t0), "hnsw"));
             };
             let s0 = Instant::now();
+            let tr = self.tracer.as_deref().filter(|t| t.is_enabled());
+            let st0 = tr.map_or(0, |_| now_nanos());
             let mut hits = idx.search(&vec, 8).map_err(internal)?;
             let mut live = pick(&self.store, &hits, min, now);
             if live.is_none() && hits.len() == 8 && hits.last().is_some_and(|h| h.score >= min) {
@@ -335,6 +359,16 @@ impl ServerCache {
                 live = pick(&self.store, &hits, min, now);
             }
             ipc_metrics::search(Index::Hnsw, s0.elapsed());
+            record_hnsw_span(
+                tr,
+                None,
+                "search",
+                vec.dim(),
+                hits.len(),
+                live.is_some(),
+                st0,
+                true,
+            );
             let top = hits.first().map_or(0.0, |h| h.score);
             Ok((
                 match live {
@@ -488,7 +522,11 @@ impl ServerCache {
             ttl_seconds: req.ttl_seconds.unwrap_or(self.ttl),
         };
         if let Some(s) = self.sled.as_deref() {
-            s.put(&id, &e).map_err(internal)?;
+            let tr = self.tracer.as_deref().filter(|t| t.is_enabled());
+            let t0 = tr.map_or(0, |_| now_nanos());
+            let put = s.put(&id, &e);
+            record_disk_io_span(tr, None, "put", len, t0, put.is_ok());
+            put.map_err(internal)?;
         }
         if let Err(err) = self.ins(&id, &e, res, true) {
             if let Some(s) = self.sled.as_deref() {

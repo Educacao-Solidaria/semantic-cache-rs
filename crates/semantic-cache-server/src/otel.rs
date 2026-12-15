@@ -142,6 +142,35 @@ impl OtelTracer {
         &self.cfg
     }
 
+    #[must_use]
+    pub const fn is_enabled(&self) -> bool {
+        self.cfg.enabled
+    }
+
+    /// Cria um contexto filho preservando `trace_id` e apontando `parent_span_id` para `parent`.
+    #[must_use]
+    pub fn start_child(&self, parent: Option<&TraceContext>) -> TraceContext {
+        let span_id = self.next_span_id();
+        if let Some(p) = parent {
+            return TraceContext {
+                trace_id: p.trace_id.clone(),
+                span_id,
+                parent_span_id: Some(p.span_id.clone()),
+                trace_flags: p.trace_flags,
+                tracestate: p.tracestate.clone(),
+            };
+        }
+        let n = self.seq.fetch_add(1, Relaxed);
+        let trace_id = format!("{:016x}{:016x}", now_nanos(), n);
+        TraceContext {
+            trace_id,
+            span_id,
+            parent_span_id: None,
+            trace_flags: u8::from(self.should_sample(&format!("{n:032x}"))),
+            tracestate: None,
+        }
+    }
+
     /// Extrai contexto W3C de `headers` ou cria um novo trace raiz com amostragem.
     #[must_use]
     pub fn start_from_headers(&self, headers: &HeaderMap) -> TraceContext {
@@ -266,6 +295,90 @@ impl OtelTracer {
         let n = self.seq.fetch_add(1, Relaxed);
         format!("{:016x}", (now_nanos() & 0xffff_ffff) ^ (n << 32) ^ n)
     }
+}
+
+/// Registra span filho `cache.simd` (normalização / similaridade) sem overhead quando desligado.
+pub fn record_simd_span(
+    tracer: Option<&OtelTracer>,
+    parent: Option<&TraceContext>,
+    op: &str,
+    dim: usize,
+    start_nanos: u64,
+    ok: bool,
+) {
+    let Some(t) = tracer.filter(|t| t.is_enabled()) else {
+        return;
+    };
+    let ctx = t.start_child(parent);
+    t.record_span(
+        &ctx,
+        "cache.simd",
+        start_nanos,
+        now_nanos(),
+        ok,
+        [
+            ("simd.op".into(), json!(op)),
+            ("embedding.dim".into(), json!(dim)),
+        ],
+    );
+}
+
+/// Registra span filho `cache.hnsw` (busca / inserção no índice) sem overhead quando desligado.
+#[allow(clippy::too_many_arguments)]
+pub fn record_hnsw_span(
+    tracer: Option<&OtelTracer>,
+    parent: Option<&TraceContext>,
+    op: &str,
+    dim: usize,
+    candidates: usize,
+    hit: bool,
+    start_nanos: u64,
+    ok: bool,
+) {
+    let Some(t) = tracer.filter(|t| t.is_enabled()) else {
+        return;
+    };
+    let ctx = t.start_child(parent);
+    t.record_span(
+        &ctx,
+        "cache.hnsw",
+        start_nanos,
+        now_nanos(),
+        ok,
+        [
+            ("hnsw.op".into(), json!(op)),
+            ("embedding.dim".into(), json!(dim)),
+            ("hnsw.candidates".into(), json!(candidates)),
+            ("cache.hit".into(), json!(hit)),
+        ],
+    );
+}
+
+/// Registra span filho `cache.disk_io` (persistência `sled`) sem overhead quando desligado.
+pub fn record_disk_io_span(
+    tracer: Option<&OtelTracer>,
+    parent: Option<&TraceContext>,
+    op: &str,
+    bytes: usize,
+    start_nanos: u64,
+    ok: bool,
+) {
+    let Some(t) = tracer.filter(|t| t.is_enabled()) else {
+        return;
+    };
+    let ctx = t.start_child(parent);
+    t.record_span(
+        &ctx,
+        "cache.disk_io",
+        start_nanos,
+        now_nanos(),
+        ok,
+        [
+            ("disk.backend".into(), json!("sled")),
+            ("disk.op".into(), json!(op)),
+            ("disk.bytes".into(), json!(bytes)),
+        ],
+    );
 }
 
 #[must_use]
