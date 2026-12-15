@@ -88,3 +88,16 @@ travado. `indexes` lê `GET /admin/indexes`, só leitura: o modo (`single` ou
 contadores de hit/miss. Códigos de saída: 0 em sucesso, 1 se o pedido falhar
 (API desligada, status diferente de 200, sem resposta em 5 s), 2 em erro de uso
 ou de configuração.
+
+## Tracing OpenTelemetry (W3C Trace Context)
+
+Configurado em `[otel]` (`enabled`, `service_name`, `endpoint`, `sample_ratio`) ou
+pelas variáveis `SEMCACHE_OTEL_ENABLED`, `SEMCACHE_OTEL_SERVICE_NAME`,
+`SEMCACHE_OTEL_ENDPOINT` e `SEMCACHE_OTEL_SAMPLE_RATIO` (PR 76/100).
+
+- A API HTTP propaga `traceparent` e `tracestate` (W3C Trace Context) entre o
+  `flow-gateway-go` e o `semantic-cache-rs`, mantendo o mesmo `trace_id`.
+- `OtelTracer` registra spans sanitizados no formato OTLP JSON (`resourceSpans`):
+  atributos sensíveis (`prompt`, `response`, `embedding`, `api_key`,
+  `authorization`, `secret`, `token`, `password`) são sempre substituídos por
+  `[REDACTED]`.
