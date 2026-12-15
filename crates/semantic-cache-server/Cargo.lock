@@ -731,6 +731,7 @@ dependencies = [
  "semantic-cache-ipc",
  "semantic-cache-rs",
  "semantic-cache-simd",
+ "semantic-cache-tokenizer",
  "serde",
  "serde_json",
  "sled",
@@ -747,6 +748,13 @@ dependencies = [
 [[package]]
 name = "semantic-cache-simd"
 version = "0.1.0"
+
+[[package]]
+name = "semantic-cache-tokenizer"
+version = "0.1.0"
+dependencies = [
+ "regex-syntax",
+]
 
 [[package]]
 name = "serde"

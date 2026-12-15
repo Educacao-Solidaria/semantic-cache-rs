@@ -25,6 +25,7 @@ use crate::admin::{AdminSnapshot, IndexInfo};
 use crate::config::Config;
 use crate::event_stream::{EventBus, EventKind, EventSubscriber};
 use crate::fallback::{FallbackPolicy, Reason};
+use crate::local_embed::LocalEmbedder;
 use crate::memory::{Evictor, MemoryBudget, Reservation};
 use crate::multi_dim::DimPolicy;
 use crate::openrouter_client::OpenRouterClient;
@@ -77,6 +78,7 @@ pub struct ServerCache {
     min: f32,
     adaptive: AdaptiveThreshold,
     openrouter: OpenRouterClient,
+    local_embed: Option<Arc<dyn LocalEmbedder>>,
     fallback: FallbackPolicy,
     budget: MemoryBudget,
     sled: OptSled,
@@ -110,6 +112,7 @@ impl ServerCache {
             min: cfg.similarity.min_score,
             adaptive,
             openrouter,
+            local_embed: None,
             fallback: FallbackPolicy::new(cfg.fallback),
             budget,
             sled,
@@ -191,6 +194,13 @@ impl ServerCache {
     #[must_use]
     pub fn subscribe_events(&self) -> EventSubscriber {
         self.events.subscribe()
+    }
+
+    /// Conecta um adaptador de embeddings local ([`LocalEmbedder`]) ao cache.
+    #[must_use]
+    pub fn with_local_embedder(mut self, embedder: Arc<dyn LocalEmbedder>) -> Self {
+        self.local_embed = Some(embedder);
+        self
     }
 
     /// MISS transparente: o gateway segue para o modelo como num MISS comum.
@@ -392,6 +402,40 @@ impl ServerCache {
                 }
             }
             let t0 = Instant::now();
+            if let Some(le) = self
+                .local_embed
+                .as_ref()
+                .filter(|e| e.is_enabled())
+                .cloned()
+            {
+                let p = prompt.clone();
+                let local_res = tokio::task::spawn_blocking(move || le.embed(&p))
+                    .await
+                    .map_err(|_| internal("local_embed task falhou"))?;
+                match local_res {
+                    Ok(e) => {
+                        return self.guarded_lookup(LookupReq {
+                            prompt,
+                            embedding: e,
+                            threshold,
+                            chunk_bytes: None,
+                        });
+                    }
+                    Err(e) if e.is_client_error() => {
+                        ipc_metrics::lookup(Lookup::Error);
+                        return Err(bad_req(e.to_string()));
+                    }
+                    Err(e) if self.fallback.config().enabled => {
+                        ipc_metrics::lookup(Lookup::Error);
+                        let _ = e;
+                        return Ok(self.fallback_miss(Reason::Upstream, t0));
+                    }
+                    Err(e) => {
+                        ipc_metrics::lookup(Lookup::Error);
+                        return Err(internal(e));
+                    }
+                }
+            }
             let fetch = self.openrouter.fetch_embedding(&prompt);
             let got = match self.fallback.config().budget() {
                 Some(d) => tokio::time::timeout(d, fetch).await.ok(),
