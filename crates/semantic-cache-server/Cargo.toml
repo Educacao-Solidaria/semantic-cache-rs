@@ -7,7 +7,7 @@ members = ["."]
 resolver = "2"
 
 [workspace.package]
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 # 1.81: MSRV do rkyv 0.8 (`archive`, PR 59/100).
 rust-version = "1.81"

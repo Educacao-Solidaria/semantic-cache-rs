@@ -51,7 +51,7 @@ mod tests {
 
     #[test]
     fn banner_has_name_and_version() {
-        assert_eq!(banner(), "semantic-cache-server 0.1.0");
+        assert_eq!(banner(), "semantic-cache-server 1.0.0");
     }
 
     #[test]
