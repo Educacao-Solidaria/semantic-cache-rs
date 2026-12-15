@@ -56,16 +56,12 @@ fn round_trip_and_policies() {
     src.flush().unwrap();
 
     let mut buf = Vec::new();
-    let e = export_store(
-        &src,
-        &mut buf,
-        ExportOptions {
-            include_expired: false,
-            dimension: Some(4),
-            now: Some(1_100),
-        },
-    )
-    .unwrap();
+    let eo = ExportOptions {
+        dimension: Some(4),
+        now: Some(1_100),
+        ..ExportOptions::default()
+    };
+    let e = export_store(&src, &mut buf, eo).unwrap();
     assert_eq!(
         (e.exported, e.skipped_expired, e.skipped_dimension),
         (1, 1, 1)
@@ -74,21 +70,15 @@ fn round_trip_and_policies() {
     let dst = dst_d.store();
     let single = DimPolicy::new(&EmbeddingConfig::default());
     let run = |d: &[u8], p: &DimPolicy, c| {
-        import_store(
-            &dst,
-            Cursor::new(d),
-            p,
-            ImportOptions {
-                include_expired: false,
-                on_conflict: c,
-                now: Some(1_100),
-            },
-        )
+        let o = ImportOptions {
+            on_conflict: c,
+            now: Some(1_100),
+            ..ImportOptions::default()
+        };
+        import_store(&dst, Cursor::new(d), p, o)
     };
-    assert_eq!(
-        run(&buf, &single, ConflictPolicy::Skip).unwrap().imported,
-        1
-    );
+    let r = run(&buf, &single, ConflictPolicy::Skip).unwrap();
+    assert_eq!(r.imported, 1);
     assert_eq!(dst.get("k-1").unwrap().unwrap().prompt, "p-k-1");
 
     let ndjson = concat!(
