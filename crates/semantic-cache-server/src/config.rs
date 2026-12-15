@@ -60,6 +60,7 @@ use crate::fallback::FallbackConfig;
 use crate::local_embed::LocalEmbedConfig;
 use crate::multi_dim::EmbeddingConfig;
 use crate::openrouter_client::OpenRouterConfig;
+use crate::otel::OtelConfig;
 
 /// Variável com o caminho do arquivo TOML.
 pub const CONFIG_PATH_VAR: &str = "SEMCACHE_CONFIG";
@@ -71,6 +72,7 @@ pub struct Config {
     pub similarity: SimilarityConfig,
     pub openrouter: OpenRouterConfig,
     pub local_embed: LocalEmbedConfig,
+    pub otel: OtelConfig,
     pub memory: MemoryConfig,
     pub persistence: PersistenceConfig,
     pub log: LogConfig,
@@ -520,7 +522,17 @@ impl Config {
             le.vocab_path = Some(p.into());
         }
         override_from(env, "SEMCACHE_LOCAL_EMBED_MAX_TOKENS", &mut le.max_tokens)?;
-        override_from(env, "SEMCACHE_LOCAL_EMBED_NORMALIZE", &mut le.normalize)
+        override_from(env, "SEMCACHE_LOCAL_EMBED_NORMALIZE", &mut le.normalize)?;
+        let ot = &mut self.otel;
+        override_from(env, "SEMCACHE_OTEL_ENABLED", &mut ot.enabled)?;
+        if let Some(s) = env("SEMCACHE_OTEL_SERVICE_NAME") {
+            s.trim().clone_into(&mut ot.service_name);
+        }
+        if let Some(e) = env("SEMCACHE_OTEL_ENDPOINT") {
+            let t = e.trim();
+            ot.endpoint = (!t.is_empty()).then(|| t.to_owned());
+        }
+        override_from(env, "SEMCACHE_OTEL_SAMPLE_RATIO", &mut ot.sample_ratio)
     }
 
     /// # Errors
@@ -547,6 +559,7 @@ impl Config {
             .map_err(ConfigError::Invalid)?;
         self.openrouter.validate().map_err(ConfigError::Invalid)?;
         self.local_embed.validate().map_err(ConfigError::Invalid)?;
+        self.otel.validate().map_err(ConfigError::Invalid)?;
         self.fallback.validate().map_err(ConfigError::Invalid)?;
         let expected = self.openrouter.expected_dim;
         self.embedding

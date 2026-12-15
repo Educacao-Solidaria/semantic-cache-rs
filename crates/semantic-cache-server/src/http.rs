@@ -53,13 +53,54 @@ pub fn routes(store: Option<Arc<SledStore>>, budget: MemoryBudget) -> Router {
 /// lido dentro do handler, então o prazo cobre também quem o manda devagar.
 /// No loopback, só atende `Host` de loopback (ver [`loopback_host`]).
 pub fn with_limits(router: Router, config: &HttpConfig) -> Router {
+    let tracer = Arc::new(crate::otel::OtelTracer::new(
+        crate::otel::OtelConfig::default(),
+    ));
     let router = router
         .layer(DefaultBodyLimit::max(config.max_body_bytes))
-        .layer(from_fn_with_state(config.timeout(), deadline));
+        .layer(from_fn_with_state(config.timeout(), deadline))
+        .layer(from_fn_with_state(tracer, trace_context));
     if config.listen.ip().is_loopback() {
         return router.layer(from_fn(loopback_host));
     }
     router
+}
+
+/// Propaga `traceparent`/`tracestate` W3C e registra o span da requisição HTTP.
+pub async fn trace_context(
+    State(tracer): State<Arc<crate::otel::OtelTracer>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    use tracing::Instrument;
+
+    let ctx = tracer.start_from_headers(request.headers());
+    let method = request.method().clone();
+    let path = request.uri().path().to_owned();
+    let t0 = crate::otel::now_nanos();
+    let span = tracing::info_span!(
+        "http_request",
+        trace_id = %ctx.trace_id,
+        span_id = %ctx.span_id,
+        method = %method,
+        path = %path
+    );
+    let mut res = next.run(request).instrument(span).await;
+    let status = res.status().as_u16();
+    tracer.record_span(
+        &ctx,
+        "http_request",
+        t0,
+        crate::otel::now_nanos(),
+        status < 500,
+        [
+            ("http.method".into(), serde_json::json!(method.as_str())),
+            ("http.route".into(), serde_json::json!(path)),
+            ("http.status_code".into(), serde_json::json!(status)),
+        ],
+    );
+    crate::otel::OtelTracer::inject_headers(&ctx, res.headers_mut());
+    res
 }
 
 /// Contra DNS rebinding: um site que faça o próprio domínio apontar para

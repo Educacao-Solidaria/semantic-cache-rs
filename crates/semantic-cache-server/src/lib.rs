@@ -25,6 +25,7 @@ pub mod memory;
 pub mod metrics;
 pub mod multi_dim;
 pub mod openrouter_client;
+pub mod otel;
 pub mod persistence;
 pub mod snapshot;
 
