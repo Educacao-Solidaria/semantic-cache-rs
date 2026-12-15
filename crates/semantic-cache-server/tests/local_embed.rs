@@ -27,13 +27,10 @@ impl OrtSession for MockOrt {
             return Err(LocalEmbedError::Backend("sessão indisponível"));
         }
         let seq_len = inputs.input_ids.len();
-        let mut hidden = Vec::with_capacity(seq_len * self.dim);
-        for t in 0..seq_len {
-            for d in 0..self.dim {
-                #[allow(clippy::cast_precision_loss)]
-                hidden.push(((t + d + 1) as f32) * 0.5);
-            }
-        }
+        #[allow(clippy::cast_precision_loss)]
+        let hidden = (0..seq_len * self.dim)
+            .map(|i| (i as f32 + 1.0) * 0.5)
+            .collect();
         Ok(TensorOutput {
             hidden,
             seq_len,
@@ -42,24 +39,25 @@ impl OrtSession for MockOrt {
     }
 }
 
-fn byte_tokenizer() -> Tokenizer {
+fn byte_tok() -> Tokenizer {
     use std::fmt::Write as _;
     const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut vocab = String::new();
     for b in 0u16..256 {
-        let (a, c) = (
+        let _ = writeln!(
+            vocab,
+            "{}{}== {b}",
             B64[(b >> 2) as usize] as char,
-            B64[((b & 3) << 4) as usize] as char,
+            B64[((b & 3) << 4) as usize] as char
         );
-        let _ = writeln!(vocab, "{a}{c}== {b}");
     }
     Tokenizer::cl100k_base(Cursor::new(vocab)).unwrap()
 }
 
-fn cfg_enabled(dim: usize) -> LocalEmbedConfig {
+fn cfg_en(dim: usize) -> LocalEmbedConfig {
     LocalEmbedConfig {
         enabled: true,
-        model_path: Some(PathBuf::from("model.onnx")),
+        model_path: Some(PathBuf::from("m.onnx")),
         expected_dim: Some(dim),
         ..LocalEmbedConfig::default()
     }
@@ -74,10 +72,9 @@ fn config_env_and_validation() {
     assert!(cfg.validate().is_ok() && cfg.local_embed.enabled && cfg.local_embed.max_tokens == 128);
     cfg.local_embed.model_path = None;
     assert!(cfg.validate().is_err());
-
     let loaded = Config::load_with(|k| match k {
         "SEMCACHE_LOCAL_EMBED_ENABLED" => Some("true".into()),
-        "SEMCACHE_LOCAL_EMBED_MODEL_PATH" => Some("/opt/model.onnx".into()),
+        "SEMCACHE_LOCAL_EMBED_MODEL_PATH" => Some("/opt/m.onnx".into()),
         "SEMCACHE_LOCAL_EMBED_MAX_TOKENS" => Some("256".into()),
         _ => None,
     })
@@ -98,29 +95,28 @@ fn pooling_normalization_and_dim_policy() {
     assert!(mean_pool_and_normalize(&out, &[0, 0, 0], true).is_err());
 
     let adapter = OrtAdapter::new(
-        cfg_enabled(4),
+        cfg_en(4),
         MockOrt {
             dim: 4,
             fail: false,
         },
-        byte_tokenizer(),
+        byte_tok(),
         DimPolicy::new(&EmbeddingConfig {
             dimensions: vec![4],
         }),
     );
     assert_eq!(adapter.embed("ola mundo").unwrap().len(), 4);
-
-    let bad_dim = OrtAdapter::new(
-        cfg_enabled(8),
+    let bad = OrtAdapter::new(
+        cfg_en(8),
         MockOrt {
             dim: 4,
             fail: false,
         },
-        byte_tokenizer(),
+        byte_tok(),
         DimPolicy::default(),
     );
     assert!(matches!(
-        bad_dim.embed("x"),
+        bad.embed("x"),
         Err(LocalEmbedError::DimensionMismatch {
             expected: 8,
             actual: 4
@@ -134,18 +130,18 @@ async fn server_cache_uses_local_embed_and_fallback() {
     cfg.fallback.enabled = true;
     let budget = MemoryBudget::new(&cfg.memory).unwrap();
 
-    let ok_adapter = Arc::new(OrtAdapter::new(
-        cfg_enabled(4),
+    let ok_a = Arc::new(OrtAdapter::new(
+        cfg_en(4),
         MockOrt {
             dim: 4,
             fail: false,
         },
-        byte_tokenizer(),
+        byte_tok(),
         DimPolicy::default(),
     ));
     let cache = ServerCache::new(&cfg, budget.clone(), None)
         .unwrap()
-        .with_local_embedder(ok_adapter);
+        .with_local_embedder(ok_a);
     assert!(
         !cache
             .lookup_on_demand("teste local".into(), None, None)
@@ -154,15 +150,15 @@ async fn server_cache_uses_local_embed_and_fallback() {
             .hit
     );
 
-    let fail_adapter = Arc::new(OrtAdapter::new(
-        cfg_enabled(4),
+    let fail_a = Arc::new(OrtAdapter::new(
+        cfg_en(4),
         MockOrt { dim: 4, fail: true },
-        byte_tokenizer(),
+        byte_tok(),
         DimPolicy::default(),
     ));
     let cache_fb = ServerCache::new(&cfg, budget, None)
         .unwrap()
-        .with_local_embedder(fail_adapter);
+        .with_local_embedder(fail_a);
     assert!(
         !cache_fb
             .lookup_on_demand("falha".into(), None, None)
@@ -171,6 +167,8 @@ async fn server_cache_uses_local_embed_and_fallback() {
             .hit
     );
     let evs = cache_fb.event_bus().recent(0, 5);
-    assert_eq!(evs[0].kind, EventKind::Fallback);
-    assert_eq!(evs[0].reason.as_deref(), Some("upstream"));
+    assert_eq!(
+        (evs[0].kind, evs[0].reason.as_deref()),
+        (EventKind::Fallback, Some("upstream"))
+    );
 }
