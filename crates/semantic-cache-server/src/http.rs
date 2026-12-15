@@ -49,6 +49,43 @@ pub fn routes(store: Option<Arc<SledStore>>, budget: MemoryBudget) -> Router {
     })
 }
 
+#[derive(Debug, Deserialize)]
+struct LogLevelReq {
+    level: String,
+}
+
+/// Rotas `GET/PUT /admin/log-level` para controle dinâmico do nível de log.
+pub fn log_routes(handle: crate::logging::LogHandle) -> Router {
+    Router::new()
+        .route("/admin/log-level", get(get_log_level).put(set_log_level))
+        .with_state(handle)
+}
+
+async fn get_log_level(State(handle): State<crate::logging::LogHandle>) -> Json<Value> {
+    Json(json!({ "level": handle.current() }))
+}
+
+async fn set_log_level(
+    State(handle): State<crate::logging::LogHandle>,
+    body: axum::body::Bytes,
+) -> Response {
+    let Ok(req) = serde_json::from_slice::<LogLevelReq>(&body) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "corpo JSON inválido; esperado {\"level\": \"...\"}" })),
+        )
+            .into_response();
+    };
+    match handle.set_level(&req.level) {
+        Ok(()) => Json(json!({ "level": handle.current() })).into_response(),
+        Err(_) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "diretiva de log inválida" })),
+        )
+            .into_response(),
+    }
+}
+
 /// Teto do corpo e prazo por pedido em todas as rotas de `router`. O corpo é
 /// lido dentro do handler, então o prazo cobre também quem o manda devagar.
 /// No loopback, só atende `Host` de loopback (ver [`loopback_host`]).
