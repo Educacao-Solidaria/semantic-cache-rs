@@ -12,6 +12,7 @@ pub mod archive;
 pub mod build_info;
 pub mod config;
 pub mod dispatch;
+pub mod eval_accuracy;
 pub mod event_stream;
 pub mod export_import;
 pub mod fallback;

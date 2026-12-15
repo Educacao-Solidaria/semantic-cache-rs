@@ -23,6 +23,9 @@ async fn main() -> ExitCode {
         if sub == "export" || sub == "import" {
             return semantic_cache_server::export_import::run_cli(&sub);
         }
+        if sub == "eval-accuracy" {
+            return semantic_cache_server::eval_accuracy::run_cli();
+        }
     }
     let config = match Config::load() {
         Ok(config) => config,
