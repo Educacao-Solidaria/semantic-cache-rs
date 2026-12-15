@@ -132,3 +132,10 @@ desligado):
 API HTTP, PR 84/100) permitem consultar e atualizar a diretiva `EnvFilter` do
 `tracing` em tempo de execução via `tracing_subscriber::reload::Layer`
 (`LogHandle`), sem reiniciar o daemon (retorna `400` para diretivas inválidas).
+
+## Dashboard Grafana
+
+`deploy/grafana/semantic-cache-dashboard.json` (PR 88/100) reúne painéis de
+hit ratio, entradas, uso de memória, conexões IPC, precisão (`exact_hit` vs
+`semantic_hit` vs `miss`), latência p50/p95/p99, distribuição do score de
+similaridade e erros/frames descartados.

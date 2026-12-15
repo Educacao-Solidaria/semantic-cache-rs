@@ -1,0 +1,146 @@
+{
+  "uid": "semantic-cache-rs",
+  "title": "Semantic Cache RS — Observabilidade",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "10s",
+  "time": { "from": "now-1h", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Hit Ratio (%)",
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 0 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "100 * sum(rate(semantic_cache_lookups_total{result=\"hit\"}[5m])) / clamp_min(sum(rate(semantic_cache_lookups_total{result=~\"hit|miss\"}[5m])), 1e-9)"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Entradas no Cache",
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 0 },
+      "targets": [
+        { "refId": "A", "expr": "semantic_cache_entries" }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "gauge",
+      "title": "Uso de Memória (%)",
+      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 0 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "100 * semantic_cache_memory_bytes / clamp_min(semantic_cache_memory_limit_bytes, 1)"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Conexões IPC Ativas",
+      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 0 },
+      "targets": [
+        { "refId": "A", "expr": "semantic_cache_ipc_connections" }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Precisão: Exact Hit vs Semantic Hit vs Miss",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 4 },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "{{kind}}",
+          "expr": "sum by (kind) (rate(semantic_cache_lookup_precision_total[5m]))"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Latência LOOKUP (p50 / p95 / p99)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 4 },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "p50",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(semantic_cache_ipc_request_duration_seconds_bucket{kind=\"lookup\"}[5m])))"
+        },
+        {
+          "refId": "B",
+          "legendFormat": "p95",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(semantic_cache_ipc_request_duration_seconds_bucket{kind=\"lookup\"}[5m])))"
+        },
+        {
+          "refId": "C",
+          "legendFormat": "p99",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(semantic_cache_ipc_request_duration_seconds_bucket{kind=\"lookup\"}[5m])))"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "heatmap",
+      "title": "Distribuição do Score de Similaridade",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 12 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (le) (increase(semantic_cache_hit_similarity_score_bucket[5m]))"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Score Médio de Acerto & Busca HNSW p95",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 12 },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "score médio ({{kind}})",
+          "expr": "rate(semantic_cache_hit_similarity_score_sum[5m]) / clamp_min(rate(semantic_cache_hit_similarity_score_count[5m]), 1e-9)"
+        },
+        {
+          "refId": "B",
+          "legendFormat": "hnsw p95 (s)",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(semantic_cache_search_duration_seconds_bucket{index=\"hnsw\"}[5m])))"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Erros, Timeouts e Frames Descartados",
+      "gridPos": { "h": 6, "w": 12, "x": 0, "y": 20 },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "{{kind}} ({{outcome}})",
+          "expr": "sum by (kind, outcome) (rate(semantic_cache_ipc_requests_total{outcome!=\"ok\"}[5m]))"
+        },
+        {
+          "refId": "B",
+          "legendFormat": "frames descartados",
+          "expr": "rate(semantic_cache_ipc_frames_discarded_total[5m])"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Memória Reservada vs Teto",
+      "gridPos": { "h": 6, "w": 12, "x": 12, "y": 20 },
+      "targets": [
+        { "refId": "A", "legendFormat": "reservada", "expr": "semantic_cache_memory_bytes" },
+        { "refId": "B", "legendFormat": "teto", "expr": "semantic_cache_memory_limit_bytes" }
+      ]
+    }
+  ]
+}
