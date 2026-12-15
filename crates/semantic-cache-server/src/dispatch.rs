@@ -23,6 +23,7 @@ use tokio::io::AsyncWriteExt;
 use crate::adaptive_threshold::AdaptiveThreshold;
 use crate::admin::{AdminSnapshot, IndexInfo};
 use crate::config::Config;
+use crate::event_stream::{EventBus, EventKind, EventSubscriber};
 use crate::fallback::{FallbackPolicy, Reason};
 use crate::memory::{Evictor, MemoryBudget, Reservation};
 use crate::multi_dim::DimPolicy;
@@ -87,6 +88,7 @@ pub struct ServerCache {
     hits: AtomicU64,
     misses: AtomicU64,
     seq: AtomicU64,
+    events: EventBus,
 }
 
 impl ServerCache {
@@ -119,6 +121,7 @@ impl ServerCache {
             hits: AtomicU64::new(0),
             misses: AtomicU64::new(0),
             seq: AtomicU64::new(0),
+            events: EventBus::default(),
         };
         if let Some(s) = &c.sled {
             let (now, mut max_seq, mut full) = (system_unix_secs(), 0u64, false);
@@ -178,6 +181,18 @@ impl ServerCache {
         &self.fallback
     }
 
+    /// Barramento de eventos de observabilidade do cache.
+    #[must_use]
+    pub const fn event_bus(&self) -> &EventBus {
+        &self.events
+    }
+
+    /// Assina os eventos de hit, miss, store e fallback em tempo real.
+    #[must_use]
+    pub fn subscribe_events(&self) -> EventSubscriber {
+        self.events.subscribe()
+    }
+
     /// MISS transparente: o gateway segue para o modelo como num MISS comum.
     /// Conta no `miss_count` do STATS (é o que o cliente recebeu); a métrica
     /// `semantic_cache_lookups_total` mantém o `error` já registrado.
@@ -187,7 +202,23 @@ impl ServerCache {
         if reason == Reason::Saturated {
             ipc_metrics::lookup(Lookup::Miss);
         }
-        rep(false, 0.0, None, t0)
+        let reason_str = match reason {
+            Reason::Saturated => "saturated",
+            Reason::Overloaded => "overloaded",
+            Reason::Internal => "internal",
+            Reason::Timeout => "timeout",
+            Reason::Upstream => "upstream",
+        };
+        let reply = rep(false, 0.0, None, t0);
+        self.events.emit(
+            EventKind::Fallback,
+            Some("fallback"),
+            None,
+            Some(reply.latency_micros),
+            None,
+            Some(reason_str),
+        );
+        reply
     }
 
     /// LOOKUP sob a política: MISS imediato acima do teto de LOOKUPs
@@ -263,7 +294,8 @@ impl ServerCache {
 
     pub(crate) fn lookup(&self, req: LookupReq) -> Result<LookupReply, IpcErr> {
         let t0 = Instant::now();
-        let res = (|| -> Result<LookupReply, IpcErr> {
+        let dim = req.embedding.len();
+        let res = (|| -> Result<(LookupReply, &'static str), IpcErr> {
             let vec = self.prep_vec(req.embedding)?;
             if let Some(t) = req.threshold {
                 if !t.is_finite() || !(0.0..=1.0).contains(&t) {
@@ -277,12 +309,12 @@ impl ServerCache {
             let now = system_unix_secs();
             if !req.prompt.trim().is_empty() {
                 if let Some(f) = self.bypass.lookup(&self.store, &req.prompt, None, now) {
-                    return Ok(rep(true, 1.0, Some(f.entry.response), t0));
+                    return Ok((rep(true, 1.0, Some(f.entry.response), t0), "bypass"));
                 }
             }
             let st = self.state.read().unwrap_or_else(PoisonError::into_inner);
             let Some(idx) = st.0.get(&vec.dim()).filter(|i| !i.is_empty()) else {
-                return Ok(rep(false, 0.0, None, t0));
+                return Ok((rep(false, 0.0, None, t0), "hnsw"));
             };
             let s0 = Instant::now();
             let mut hits = idx.search(&vec, 8).map_err(internal)?;
@@ -293,22 +325,38 @@ impl ServerCache {
             }
             ipc_metrics::search(Index::Hnsw, s0.elapsed());
             let top = hits.first().map_or(0.0, |h| h.score);
-            Ok(match live {
-                Some((s, r)) => rep(true, s, Some(r), t0),
-                None => rep(false, top, None, t0),
-            })
+            Ok((
+                match live {
+                    Some((s, r)) => rep(true, s, Some(r), t0),
+                    None => rep(false, top, None, t0),
+                },
+                "hnsw",
+            ))
         })();
-        let (cnt, lbl) = match &res {
-            Ok(r) if r.hit => (&self.hits, Lookup::Hit),
-            Ok(_) => (&self.misses, Lookup::Miss),
-            Err(_) => {
-                ipc_metrics::lookup(Lookup::Error);
-                return res;
+        match res {
+            Ok((r, src)) => {
+                let (cnt, lbl, ev_kind) = if r.hit {
+                    (&self.hits, Lookup::Hit, EventKind::Hit)
+                } else {
+                    (&self.misses, Lookup::Miss, EventKind::Miss)
+                };
+                cnt.fetch_add(1, Relaxed);
+                ipc_metrics::lookup(lbl);
+                self.events.emit(
+                    ev_kind,
+                    Some(src),
+                    Some(r.score),
+                    Some(r.latency_micros),
+                    Some(dim),
+                    None,
+                );
+                Ok(r)
             }
-        };
-        cnt.fetch_add(1, Relaxed);
-        ipc_metrics::lookup(lbl);
-        res
+            Err(err) => {
+                ipc_metrics::lookup(Lookup::Error);
+                Err(err)
+            }
+        }
     }
 
     /// Busca por vetor ou consulta embeddings `OpenRouter` sob demanda quando `embedding` é `None`.
@@ -330,7 +378,17 @@ impl ServerCache {
                 if let Some(f) = self.bypass.lookup(&self.store, &prompt, None, now) {
                     self.hits.fetch_add(1, Relaxed);
                     ipc_metrics::lookup(Lookup::Hit);
-                    return Ok(rep(true, 1.0, Some(f.entry.response), Instant::now()));
+                    let dim = f.entry.embedding.dim();
+                    let reply = rep(true, 1.0, Some(f.entry.response), Instant::now());
+                    self.events.emit(
+                        EventKind::Hit,
+                        Some("bypass"),
+                        Some(1.0),
+                        Some(reply.latency_micros),
+                        Some(dim),
+                        None,
+                    );
+                    return Ok(reply);
                 }
             }
             let t0 = Instant::now();
@@ -365,7 +423,8 @@ impl ServerCache {
             return Err(bad_req("STORE_REQ ilegível"));
         }
         let emb = self.prep_vec(req.embedding)?;
-        let len = 64 + req.prompt.len() + req.response.len() + emb.dim() * 4;
+        let dim = emb.dim();
+        let len = 64 + req.prompt.len() + req.response.len() + dim * 4;
         let res = self
             .budget
             .try_reserve(len)
@@ -389,6 +448,8 @@ impl ServerCache {
             }
             return Err(err);
         }
+        self.events
+            .emit(EventKind::Store, Some("store"), None, None, Some(dim), None);
         Ok(())
     }
 }
