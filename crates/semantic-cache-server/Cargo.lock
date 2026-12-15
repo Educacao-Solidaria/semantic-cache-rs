@@ -711,7 +711,7 @@ dependencies = [
 
 [[package]]
 name = "semantic-cache-rs"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "bincode",
  "dashmap",
@@ -722,7 +722,7 @@ dependencies = [
 
 [[package]]
 name = "semantic-cache-server"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "arc-swap",
  "axum",

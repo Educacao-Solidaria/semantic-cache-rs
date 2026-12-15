@@ -71,7 +71,7 @@ mod tests {
     #[test]
     fn version_line_carries_profile_and_target() {
         let line = version_line();
-        assert!(line.starts_with("semantic-cache-server 0.1.0 ("));
+        assert!(line.starts_with("semantic-cache-server 1.0.0 ("));
         assert!(line.contains(Profile::current().as_str()));
         assert!(line.contains(std::env::consts::ARCH));
     }
