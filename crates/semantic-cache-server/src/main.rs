@@ -12,31 +12,53 @@ use tracing::{error, info, info_span, warn, Instrument};
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    if std::env::args().any(|a| a == "--version" || a == "-V") {
-        println!("{}", build_info::version_line());
-        return ExitCode::SUCCESS;
-    }
-    if let Some(sub) = std::env::args().nth(1) {
-        if sub == "admin" {
-            return admin().await;
+    use semantic_cache_server::cli::{self, Command, PidFileGuard};
+
+    let serve_args = match cli::parse_args(std::env::args()) {
+        Ok(Command::Help) => {
+            println!("{}", cli::HELP);
+            return ExitCode::SUCCESS;
         }
-        if sub == "export" || sub == "import" {
-            return semantic_cache_server::export_import::run_cli(&sub);
+        Ok(Command::Version) => {
+            println!("{}", build_info::version_line());
+            return ExitCode::SUCCESS;
         }
-        if sub == "eval-accuracy" {
+        Ok(Command::Subcommand("admin")) => return admin().await,
+        Ok(Command::Subcommand(s @ ("export" | "import"))) => {
+            return semantic_cache_server::export_import::run_cli(s);
+        }
+        Ok(Command::Subcommand("eval-accuracy")) => {
             return semantic_cache_server::eval_accuracy::run_cli();
         }
-    }
-    let config = match Config::load() {
+        Ok(Command::Subcommand(_)) => return ExitCode::from(2),
+        Ok(Command::Ping(args)) => match args.load_config() {
+            Ok(cfg) => return ping(&cfg.ipc.socket_path).await,
+            Err(err) => {
+                eprintln!("erro de configuração: {err}");
+                return ExitCode::from(2);
+            }
+        },
+        Ok(Command::Serve(args)) => args,
+        Err(err) => {
+            eprintln!("{err}\n{}", cli::HELP);
+            return ExitCode::from(2);
+        }
+    };
+    let config = match serve_args.load_config() {
         Ok(config) => config,
         Err(err) => {
             eprintln!("erro de configuração: {err}");
             return ExitCode::from(2);
         }
     };
-    if std::env::args().any(|a| a == "--ping") {
-        return ping(&config.ipc.socket_path).await;
-    }
+    let _pid_guard = match serve_args.pid_file.as_deref().map(PidFileGuard::create) {
+        Some(Ok(g)) => Some(g),
+        Some(Err(err)) => {
+            eprintln!("erro ao gravar pid-file: {err}");
+            return ExitCode::FAILURE;
+        }
+        None => None,
+    };
     if let Err(err) = logging::init(&config.log) {
         eprintln!("erro ao iniciar o logging: {err}");
         return ExitCode::from(2);
@@ -45,6 +67,7 @@ async fn main() -> ExitCode {
     async {
         info!(
             version = build_info::version_line(),
+            mode = ?serve_args.mode,
             allocator = alloc::ALLOCATOR,
             heap_bytes = alloc::stats().map(|s| s.allocated),
             "servidor iniciado"
@@ -69,7 +92,7 @@ async fn main() -> ExitCode {
     };
     // A leitura do stdin é bloqueante e o runtime esperaria por ela no fim
     // (um SIGTERM com o stdin aberto travaria a saída): tudo já foi liberado.
-    if mcp_stdio_requested() {
+    if serve_args.mcp_stdio || mcp_stdio_requested() {
         std::process::exit(i32::from(code != ExitCode::SUCCESS));
     }
     code
