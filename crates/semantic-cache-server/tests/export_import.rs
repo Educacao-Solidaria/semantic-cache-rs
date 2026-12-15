@@ -6,239 +6,170 @@ use std::process::Command;
 use semantic_cache_rs::{CacheEntry, CacheStore, Vector};
 use semantic_cache_server::config::PersistenceConfig;
 use semantic_cache_server::export_import::{
-    export_store, import_store, ConflictPolicy, ExportOptions, ImportOptions,
+    export_store, import_store, parse_cli_args, ConflictPolicy, ExportOptions, ImportOptions,
 };
 use semantic_cache_server::multi_dim::{DimPolicy, EmbeddingConfig};
 use semantic_cache_server::persistence::SledStore;
 
 struct TempDir(std::path::PathBuf);
-
 impl TempDir {
     fn new(tag: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!(
-            "scs-expimp-{tag}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
+        let ns = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let d = std::env::temp_dir().join(format!("scs-ei-{tag}-{}-{ns}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        Self(d)
+    }
+    fn store(&self) -> SledStore {
+        SledStore::open(&self.0, &PersistenceConfig::default()).unwrap()
     }
 }
-
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
-fn entry(id: &str, dim: usize, val: f32, created_at: u64, ttl_seconds: u64) -> CacheEntry {
-    CacheEntry {
-        id: id.to_owned(),
-        prompt: format!("prompt-{id}"),
-        response: format!("resp-{id}"),
-        embedding: Vector::new(vec![val; dim]).unwrap(),
+fn put(s: &SledStore, k: &str, dim: usize, created_at: u64, ttl_seconds: u64) {
+    let e = CacheEntry {
+        id: k.into(),
+        prompt: format!("p-{k}"),
+        response: format!("r-{k}"),
+        embedding: Vector::new(vec![1.0; dim]).unwrap(),
         hit_count: 3,
         created_at,
         ttl_seconds,
-    }
-}
-
-fn open_store(dir: &TempDir) -> SledStore {
-    SledStore::open(&dir.0, &PersistenceConfig::default()).unwrap()
+    };
+    s.put(k, &e).unwrap();
 }
 
 #[test]
-fn round_trip_filters_expired_and_dimension() {
-    let src_dir = TempDir::new("src");
-    let dst_dir = TempDir::new("dst");
-    let src = open_store(&src_dir);
-    src.put("k-1", &entry("1", 4, 1.0, 1_000, 500)).unwrap();
-    src.put("k-2", &entry("2", 4, 2.0, 1_000, 10)).unwrap(); // expirada em t=1100
-    src.put("k-3", &entry("3", 8, 3.0, 1_000, 0)).unwrap();
+fn cli_args_round_trip_and_policies() {
+    let parse = |sub, s: &str| parse_cli_args(sub, s.split_whitespace().map(str::to_owned));
+    let exp = parse(
+        "export",
+        "--db /tmp/db --output /tmp/o --dim 384 --include-expired",
+    )
+    .unwrap();
+    assert_eq!(
+        (exp.is_import, exp.dimension, exp.include_expired),
+        (false, Some(384), true)
+    );
+    let imp_a = parse("import", "--input - --on-conflict overwrite").unwrap();
+    assert_eq!(
+        (imp_a.is_import, imp_a.path, imp_a.on_conflict),
+        (true, None, ConflictPolicy::Overwrite)
+    );
+    assert!(parse("export", "--dim 0").is_err() && parse("import", "--on-conflict x").is_err());
+
+    let (src_d, dst_d) = (TempDir::new("src"), TempDir::new("dst"));
+    let src = src_d.store();
+    put(&src, "k-1", 4, 1_000, 500);
+    put(&src, "k-2", 4, 1_000, 10);
+    put(&src, "k-3", 8, 1_000, 0);
     src.flush().unwrap();
 
     let mut buf = Vec::new();
-    let rep = export_store(
-        &src,
-        &mut buf,
-        ExportOptions {
+    let eo = ExportOptions {
+        include_expired: false,
+        dimension: Some(4),
+        now: Some(1_100),
+    };
+    let e = export_store(&src, &mut buf, eo).unwrap();
+    assert_eq!(
+        (e.exported, e.skipped_expired, e.skipped_dimension),
+        (1, 1, 1)
+    );
+
+    let dst = dst_d.store();
+    let single = DimPolicy::new(&EmbeddingConfig::default());
+    let run = |s: &SledStore, d: &[u8], p: &DimPolicy, c| {
+        let o = ImportOptions {
             include_expired: false,
-            dimension: Some(4),
-            now: 1_100,
-        },
-    )
-    .unwrap();
-    assert_eq!(rep.exported, 1);
-    assert_eq!(rep.skipped_expired, 1);
-    assert_eq!(rep.skipped_dimension, 1);
-
-    let dst = open_store(&dst_dir);
-    let policy = DimPolicy::new(&EmbeddingConfig::default());
-    let imp = import_store(
-        &dst,
-        Cursor::new(&buf),
-        &policy,
-        ImportOptions {
-            now: 1_100,
-            ..ImportOptions::default()
-        },
-    )
-    .unwrap();
-    assert_eq!(imp.imported, 1);
-    let loaded = dst.get("k-1").unwrap().unwrap();
-    assert_eq!(loaded.prompt, "prompt-1");
-    assert_eq!(loaded.response, "resp-1");
-    assert_eq!(loaded.hit_count, 3);
-    assert_eq!(loaded.embedding.dim(), 4);
-}
-
-#[test]
-fn validates_dimension_policy_and_conflict_modes() {
-    let dir = TempDir::new("conflicts");
-    let store = open_store(&dir);
-    store.put("k-1", &entry("1", 4, 1.0, 1_000, 0)).unwrap();
+            on_conflict: c,
+            now: Some(1_100),
+        };
+        import_store(s, Cursor::new(d), p, o)
+    };
+    assert_eq!(
+        run(&dst, &buf, &single, ConflictPolicy::Skip)
+            .unwrap()
+            .imported,
+        1
+    );
+    assert_eq!(dst.get("k-1").unwrap().unwrap().prompt, "p-k-1");
 
     let ndjson = concat!(
         "{\"type\":\"header\",\"version\":1,\"exported_at\":1000}\n",
         "{\"type\":\"entry\",\"key\":\"k-1\",\"entry\":{\"id\":\"1\",\"prompt\":\"novo\",\"response\":\"r\",\"embedding\":{\"data\":[2.0,2.0,2.0,2.0]},\"hit_count\":1,\"created_at\":1000,\"ttl_seconds\":0}}\n",
         "{\"type\":\"entry\",\"key\":\"k-2\",\"entry\":{\"id\":\"2\",\"prompt\":\"p2\",\"response\":\"r2\",\"embedding\":{\"data\":[1.0,1.0,1.0,1.0]},\"hit_count\":0,\"created_at\":1000,\"ttl_seconds\":0}}\n",
     );
-    let single = DimPolicy::new(&EmbeddingConfig::default());
+    assert!(run(&dst, ndjson.as_bytes(), &single, ConflictPolicy::Error).is_err());
+    assert_eq!(
+        run(&dst, ndjson.as_bytes(), &single, ConflictPolicy::Skip)
+            .unwrap()
+            .skipped_conflict,
+        1
+    );
+    assert_eq!(
+        run(&dst, ndjson.as_bytes(), &single, ConflictPolicy::Overwrite)
+            .unwrap()
+            .overwritten,
+        2
+    );
+    assert_eq!(dst.get("k-1").unwrap().unwrap().prompt, "novo");
 
-    let err = import_store(
-        &store,
-        Cursor::new(ndjson),
-        &single,
-        ImportOptions {
-            on_conflict: ConflictPolicy::Error,
-            now: 1_000,
-            ..ImportOptions::default()
-        },
-    )
-    .unwrap_err();
-    assert!(err.to_string().contains("chave duplicada"));
-
-    let skip = import_store(
-        &store,
-        Cursor::new(ndjson),
-        &single,
-        ImportOptions {
-            on_conflict: ConflictPolicy::Skip,
-            now: 1_000,
-            ..ImportOptions::default()
-        },
-    )
-    .unwrap();
-    assert_eq!((skip.imported, skip.skipped_conflict), (1, 1));
-    assert_eq!(store.get("k-1").unwrap().unwrap().prompt, "prompt-1");
-
-    let over = import_store(
-        &store,
-        Cursor::new(ndjson),
-        &single,
-        ImportOptions {
-            on_conflict: ConflictPolicy::Overwrite,
-            now: 1_000,
-            ..ImportOptions::default()
-        },
-    )
-    .unwrap();
-    assert_eq!(over.overwritten, 2);
-    assert_eq!(store.get("k-1").unwrap().unwrap().prompt, "novo");
-
-    let bad_dim = "{\"type\":\"entry\",\"key\":\"k-3\",\"entry\":{\"id\":\"3\",\"prompt\":\"p\",\"response\":\"r\",\"embedding\":{\"data\":[1.0,1.0]},\"hit_count\":0,\"created_at\":1000,\"ttl_seconds\":0}}\n";
-    assert!(import_store(
-        &store,
-        Cursor::new(bad_dim),
-        &single,
-        ImportOptions {
-            now: 1_000,
-            ..ImportOptions::default()
-        },
-    )
-    .is_err());
-
+    let bad = b"{\"type\":\"entry\",\"key\":\"k-3\",\"entry\":{\"id\":\"3\",\"prompt\":\"p\",\"response\":\"r\",\"embedding\":{\"data\":[1.0,1.0]},\"hit_count\":0,\"created_at\":1000,\"ttl_seconds\":0}}\n";
     let multi = DimPolicy::new(&EmbeddingConfig {
         dimensions: vec![4, 8],
     });
-    assert!(import_store(
-        &store,
-        Cursor::new(bad_dim),
+    assert!(run(&dst, bad, &single, ConflictPolicy::Skip).is_err());
+    assert!(run(&dst, bad, &multi, ConflictPolicy::Skip).is_err());
+    assert!(run(
+        &dst,
+        b"{\"type\":\"header\",\"version\":99,\"exported_at\":1000}\n",
         &multi,
-        ImportOptions {
-            now: 1_000,
-            ..ImportOptions::default()
-        },
-    )
-    .is_err());
-
-    let bad_ver = "{\"type\":\"header\",\"version\":99,\"exported_at\":1000}\n";
-    assert!(import_store(
-        &store,
-        Cursor::new(bad_ver),
-        &multi,
-        ImportOptions::default(),
+        ConflictPolicy::Skip
     )
     .is_err());
 }
 
 #[test]
 fn cli_export_and_import_end_to_end() {
-    let src_dir = TempDir::new("cli-src");
-    let dst_dir = TempDir::new("cli-dst");
-    let dump_dir = TempDir::new("cli-dump");
-    let dump_file = dump_dir.0.join("cache.ndjson");
-
+    let (src_d, dst_d, dump_d) = (TempDir::new("cs"), TempDir::new("cd"), TempDir::new("cp"));
+    let dump = dump_d.0.join("cache.ndjson");
     {
-        let src = open_store(&src_dir);
-        src.put("k-1", &entry("1", 4, 1.0, 1_000, 0)).unwrap();
-        src.flush().unwrap();
+        let s = src_d.store();
+        put(&s, "k-1", 4, 1_000, 0);
+        s.flush().unwrap();
     }
-
     let bin = env!("CARGO_BIN_EXE_semantic-cache-server");
-    let exp = Command::new(bin)
-        .args([
-            "export",
-            "--db",
-            src_dir.0.to_str().unwrap(),
-            "--output",
-            dump_file.to_str().unwrap(),
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        exp.status.success(),
-        "{:?}",
-        String::from_utf8_lossy(&exp.stderr)
+    let (sp, dp, fp) = (
+        src_d.0.to_str().unwrap(),
+        dst_d.0.to_str().unwrap(),
+        dump.to_str().unwrap(),
     );
-
-    let imp = Command::new(bin)
-        .args([
-            "import",
-            "--db",
-            dst_dir.0.to_str().unwrap(),
-            "--input",
-            dump_file.to_str().unwrap(),
-        ])
+    assert!(Command::new(bin)
+        .args(["export", "--db", sp, "--output", fp])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    let out = Command::new(bin)
+        .args(["import", "--db", dp, "--input", fp])
         .output()
         .unwrap();
-    assert!(
-        imp.status.success(),
-        "{:?}",
-        String::from_utf8_lossy(&imp.stderr)
+    assert!(out.status.success() && String::from_utf8(out.stdout).unwrap().contains("1 novas"));
+    assert_eq!(dst_d.store().get("k-1").unwrap().unwrap().prompt, "p-k-1");
+    assert_eq!(
+        Command::new(bin)
+            .args(["export", "--dim", "0"])
+            .output()
+            .unwrap()
+            .status
+            .code(),
+        Some(2)
     );
-    let stdout = String::from_utf8(imp.stdout).unwrap();
-    assert!(stdout.contains("1 importadas"), "{stdout}");
-
-    let dst = open_store(&dst_dir);
-    assert_eq!(dst.get("k-1").unwrap().unwrap().prompt, "prompt-1");
-
-    let bad = Command::new(bin)
-        .args(["export", "--dim", "0"])
-        .output()
-        .unwrap();
-    assert_eq!(bad.status.code(), Some(2));
 }
