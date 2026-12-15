@@ -22,6 +22,7 @@ use tokio::io::AsyncWriteExt;
 
 use crate::adaptive_threshold::AdaptiveThreshold;
 use crate::admin::{AdminSnapshot, IndexInfo};
+use crate::auto_calibrate::{AutoCalibrator, CalibratorConfig};
 use crate::config::Config;
 use crate::event_stream::{EventBus, EventKind, EventSubscriber};
 use crate::fallback::{FallbackPolicy, Reason};
@@ -93,6 +94,7 @@ pub struct ServerCache {
     seq: AtomicU64,
     events: EventBus,
     tracer: Option<Arc<OtelTracer>>,
+    calibrator: AutoCalibrator,
 }
 
 impl ServerCache {
@@ -101,6 +103,8 @@ impl ServerCache {
     pub fn new(cfg: &Config, budget: MemoryBudget, sled: OptSled) -> Result<Self, CacheError> {
         let cap = cfg.cache.max_capacity;
         let adaptive = AdaptiveThreshold::new(cfg.similarity.adaptive)
+            .map_err(|m| CacheError::Internal(m.into()))?;
+        let calibrator = AutoCalibrator::new(CalibratorConfig::default(), cfg.similarity.min_score)
             .map_err(|m| CacheError::Internal(m.into()))?;
         let openrouter = OpenRouterClient::new(cfg.openrouter.clone())
             .map_err(|e| CacheError::Internal(e.to_string()))?;
@@ -128,6 +132,7 @@ impl ServerCache {
             seq: AtomicU64::new(0),
             events: EventBus::default(),
             tracer: None,
+            calibrator,
         };
         if let Some(s) = &c.sled {
             let (now, mut max_seq, mut full) = (system_unix_secs(), 0u64, false);
@@ -211,6 +216,12 @@ impl ServerCache {
     pub fn with_tracer(mut self, tracer: Arc<OtelTracer>) -> Self {
         self.tracer = Some(tracer);
         self
+    }
+
+    /// Calibrador automático de threshold por feedback.
+    #[must_use]
+    pub const fn calibrator(&self) -> &AutoCalibrator {
+        &self.calibrator
     }
 
     /// MISS transparente: o gateway segue para o modelo como num MISS comum.

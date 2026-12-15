@@ -9,6 +9,7 @@ pub mod adaptive_threshold;
 pub mod admin;
 pub mod alloc;
 pub mod archive;
+pub mod auto_calibrate;
 pub mod build_info;
 pub mod config;
 pub mod dispatch;

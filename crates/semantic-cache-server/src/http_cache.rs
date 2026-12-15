@@ -26,11 +26,27 @@ pub fn routes(cache: Arc<ServerCache>) -> Router {
         .route("/admin/indexes", get(indexes))
         .route("/events", get(events))
         .route("/metrics/semantic", get(semantic_stats))
+        .route("/admin/feedback", post(feedback))
+        .route("/admin/calibration", get(calibration))
         .with_state(cache)
 }
 
 async fn semantic_stats() -> Response {
     Json(crate::semantic_metrics::snapshot()).into_response()
+}
+
+async fn calibration(State(cache): State<Arc<ServerCache>>) -> Response {
+    Json(cache.calibrator().snapshot()).into_response()
+}
+
+async fn feedback(State(cache): State<Arc<ServerCache>>, body: Bytes) -> Response {
+    let Ok(ev) = serde_json::from_slice::<crate::auto_calibrate::FeedbackEvent>(&body) else {
+        return api_err(&IpcErr(code::BAD_REQUEST, "feedback JSON inválido".into()));
+    };
+    match cache.calibrator().record_feedback(ev) {
+        Ok(snap) => (StatusCode::OK, Json(snap)).into_response(),
+        Err(msg) => api_err(&IpcErr(code::BAD_REQUEST, msg.into())),
+    }
 }
 
 #[derive(Debug, Deserialize)]
