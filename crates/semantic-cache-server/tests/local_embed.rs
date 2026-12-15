@@ -114,35 +114,25 @@ async fn server_cache_uses_local_embed_and_fallback() {
     cfg.fallback.enabled = true;
     let budget = MemoryBudget::new(&cfg.memory).unwrap();
 
-    let ok_a = Arc::new(OrtAdapter::new(
-        cfg_en(4),
-        MockOrt {
-            dim: 4,
-            fail: false,
-        },
-        byte_tok(),
-        DimPolicy::default(),
-    ));
-    let cache = ServerCache::new(&cfg, budget.clone(), None)
-        .unwrap()
-        .with_local_embedder(ok_a);
+    let mk = |fail| {
+        let a = Arc::new(OrtAdapter::new(
+            cfg_en(4),
+            MockOrt { dim: 4, fail },
+            byte_tok(),
+            DimPolicy::default(),
+        ));
+        ServerCache::new(&cfg, budget.clone(), None)
+            .unwrap()
+            .with_local_embedder(a)
+    };
     assert!(
-        !cache
+        !mk(false)
             .lookup_on_demand("teste local".into(), None, None)
             .await
             .unwrap()
             .hit
     );
-
-    let fail_a = Arc::new(OrtAdapter::new(
-        cfg_en(4),
-        MockOrt { dim: 4, fail: true },
-        byte_tok(),
-        DimPolicy::default(),
-    ));
-    let cache_fb = ServerCache::new(&cfg, budget, None)
-        .unwrap()
-        .with_local_embedder(fail_a);
+    let cache_fb = mk(true);
     assert!(
         !cache_fb
             .lookup_on_demand("falha".into(), None, None)
