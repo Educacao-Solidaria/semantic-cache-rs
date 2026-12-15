@@ -25,7 +25,12 @@ pub fn routes(cache: Arc<ServerCache>) -> Router {
         .route("/cache/store", post(store))
         .route("/admin/indexes", get(indexes))
         .route("/events", get(events))
+        .route("/metrics/semantic", get(semantic_stats))
         .with_state(cache)
+}
+
+async fn semantic_stats() -> Response {
+    Json(crate::semantic_metrics::snapshot()).into_response()
 }
 
 #[derive(Debug, Deserialize)]

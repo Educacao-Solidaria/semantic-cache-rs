@@ -101,3 +101,15 @@ pelas variáveis `SEMCACHE_OTEL_ENABLED`, `SEMCACHE_OTEL_SERVICE_NAME`,
   atributos sensíveis (`prompt`, `response`, `embedding`, `api_key`,
   `authorization`, `secret`, `token`, `password`) são sempre substituídos por
   `[REDACTED]`.
+
+## Métricas de Precisão Semântica
+
+Além das 9 famílias base do contrato, o servidor expõe em `GET /metrics` e
+`GET /metrics/semantic` (PR 78/100):
+
+- `semantic_cache_lookup_precision_total{kind="exact_hit|semantic_hit|miss"}`
+  (`counter`): distingue acertos exatos (bypass por prompt normalizado ou
+  `score >= 0.9999`), acertos semânticos (acima do threshold, `< 0.9999`) e
+  misses.
+- `semantic_cache_hit_similarity_score` (`histogram`, buckets `0.70..1.0`, `+Inf`):
+  distribuição do score de similaridade nos acertos.

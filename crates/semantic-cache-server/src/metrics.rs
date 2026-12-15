@@ -82,6 +82,7 @@ semantic_cache_ipc_connections {connections}
 semantic_cache_ipc_frames_discarded_total {discarded}
 "
     );
+    crate::semantic_metrics::render_prometheus(&mut out);
     out
 }
 
@@ -110,7 +111,7 @@ mod tests {
 
     /// `(família e tipo, labels de cada série)` na ordem do texto: a tabela do
     /// contrato da Fase 4 (os `_bucket` levam também o `le`).
-    const CONTRACT: [(&str, &str); 9] = [
+    const CONTRACT: [(&str, &str); 11] = [
         ("semantic_cache_ipc_requests_total counter", "kind,outcome"),
         (
             "semantic_cache_ipc_request_duration_seconds histogram",
@@ -123,6 +124,8 @@ mod tests {
         ("semantic_cache_memory_limit_bytes gauge", ""),
         ("semantic_cache_ipc_connections gauge", ""),
         ("semantic_cache_ipc_frames_discarded_total counter", ""),
+        ("semantic_cache_lookup_precision_total counter", "kind"),
+        ("semantic_cache_hit_similarity_score histogram", "kind"),
     ];
 
     #[test]
@@ -230,7 +233,10 @@ mod tests {
         has(r#"semantic_cache_search_duration_seconds_sum{index="hnsw"} 0.0004"#);
         // Em toda série: os `le` na ordem do contrato, contagem que não desce,
         // e o `+Inf` igual ao `_count`.
-        let buckets: Vec<_> = text.lines().filter(|l| l.contains("_bucket{")).collect();
+        let buckets: Vec<_> = text
+            .lines()
+            .filter(|l| l.contains("_duration_seconds_bucket{"))
+            .collect();
         for series in buckets.chunks(les.len()) {
             let (head, _) = series[0].split_once(",le=").unwrap();
             let mut counts = Vec::new();
