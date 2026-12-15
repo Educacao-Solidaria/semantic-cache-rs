@@ -11,6 +11,7 @@ pub mod alloc;
 pub mod archive;
 pub mod auto_calibrate;
 pub mod build_info;
+pub mod cli;
 pub mod config;
 pub mod dispatch;
 pub mod eval_accuracy;
