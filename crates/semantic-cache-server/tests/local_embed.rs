@@ -1,6 +1,5 @@
 //! Testes do adaptador local de embeddings com sessão ORT determinística (PR 74/100).
 
-use std::io::Cursor;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -9,11 +8,10 @@ use semantic_cache_server::dispatch::ServerCache;
 use semantic_cache_server::event_stream::EventKind;
 use semantic_cache_server::local_embed::{
     mean_pool_and_normalize, LocalEmbedConfig, LocalEmbedError, LocalEmbedder, OrtAdapter,
-    OrtSession, TensorOutput, TokenInputs,
+    OrtSession, TensorOutput, TokenInputs, VocabTokenizer,
 };
 use semantic_cache_server::memory::MemoryBudget;
 use semantic_cache_server::multi_dim::{DimPolicy, EmbeddingConfig};
-use semantic_cache_tokenizer::Tokenizer;
 
 #[derive(Debug)]
 struct MockOrt {
@@ -39,19 +37,8 @@ impl OrtSession for MockOrt {
     }
 }
 
-fn byte_tok() -> Tokenizer {
-    use std::fmt::Write as _;
-    const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut vocab = String::new();
-    for b in 0u16..256 {
-        let _ = writeln!(
-            vocab,
-            "{}{}== {b}",
-            B64[(b >> 2) as usize] as char,
-            B64[((b & 3) << 4) as usize] as char
-        );
-    }
-    Tokenizer::cl100k_base(Cursor::new(vocab)).unwrap()
+fn byte_tok() -> VocabTokenizer {
+    VocabTokenizer::from_words(["ola", "mundo", "teste", "local", "falha"], 99)
 }
 
 fn cfg_en(dim: usize) -> LocalEmbedConfig {
@@ -94,29 +81,26 @@ fn pooling_normalization_and_dim_policy() {
     assert!((norm - 1.0).abs() < 1e-5 && (v[0] / v[1] - 2.0 / 3.0).abs() < 1e-5);
     assert!(mean_pool_and_normalize(&out, &[0, 0, 0], true).is_err());
 
-    let adapter = OrtAdapter::new(
-        cfg_en(4),
-        MockOrt {
-            dim: 4,
-            fail: false,
-        },
-        byte_tok(),
+    let mk = |exp, pol| {
+        OrtAdapter::new(
+            cfg_en(exp),
+            MockOrt {
+                dim: 4,
+                fail: false,
+            },
+            byte_tok(),
+            pol,
+        )
+    };
+    let adapter = mk(
+        4,
         DimPolicy::new(&EmbeddingConfig {
             dimensions: vec![4],
         }),
     );
     assert_eq!(adapter.embed("ola mundo").unwrap().len(), 4);
-    let bad = OrtAdapter::new(
-        cfg_en(8),
-        MockOrt {
-            dim: 4,
-            fail: false,
-        },
-        byte_tok(),
-        DimPolicy::default(),
-    );
     assert!(matches!(
-        bad.embed("x"),
+        mk(8, DimPolicy::default()).embed("x"),
         Err(LocalEmbedError::DimensionMismatch {
             expected: 8,
             actual: 4

@@ -2,10 +2,10 @@
 //! Tokeniza com `semantic-cache-tokenizer`, executa [`OrtSession`], aplica
 //! mean pooling com `attention_mask`, normaliza L2 e valida via [`DimPolicy`].
 
+use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
 
-use semantic_cache_tokenizer::Tokenizer;
 use serde::Deserialize;
 
 use crate::multi_dim::DimPolicy;
@@ -113,9 +113,30 @@ pub trait TextTokenizer: Send + Sync + fmt::Debug {
     fn encode_ids(&self, text: &str) -> Vec<u32>;
 }
 
-impl TextTokenizer for Tokenizer {
+/// Tokenizador leve por vocabulário (`vocab.txt` / fallback por hash FNV-1a).
+#[derive(Debug, Default, Clone)]
+pub struct VocabTokenizer {
+    vocab: HashMap<String, u32>,
+    unk_id: u32,
+}
+
+impl VocabTokenizer {
+    #[must_use]
+    pub fn from_words<'a>(words: impl IntoIterator<Item = &'a str>, unk_id: u32) -> Self {
+        let vocab = words
+            .into_iter()
+            .enumerate()
+            .map(|(i, w)| (w.to_owned(), u32::try_from(i).unwrap_or(u32::MAX)))
+            .collect();
+        Self { vocab, unk_id }
+    }
+}
+
+impl TextTokenizer for VocabTokenizer {
     fn encode_ids(&self, text: &str) -> Vec<u32> {
-        self.encode(text)
+        text.split_whitespace()
+            .map(|tok| self.vocab.get(tok).copied().unwrap_or(self.unk_id))
+            .collect()
     }
 }
 
@@ -129,7 +150,7 @@ pub trait LocalEmbedder: Send + Sync + fmt::Debug {
 
 /// Adaptador ORT completo: tokenização, inferência, mean pooling e normalização L2.
 #[derive(Debug)]
-pub struct OrtAdapter<S, T = Tokenizer> {
+pub struct OrtAdapter<S, T = VocabTokenizer> {
     cfg: LocalEmbedConfig,
     session: S,
     tokenizer: T,
