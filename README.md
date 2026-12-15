@@ -22,7 +22,7 @@ O **Semantic Cache Rust** é o componente de aceleração vetorial e otimizaçã
 
 1. **Similaridade SIMD:** Cálculo acelerado por hardware de similaridade de cosseno e produto escalar sobre embeddings em memória ([relatório técnico AVX2 vs NEON vs escalar](docs/benchmarks-simd.md) | [formulação matemática](docs/math-simd.md)).
 2. **Tokenização Nativa:** Contagem precisa e ultrarrápida de tokens para dimensionamento de contexto sem depender de APIs externas.
-3. **Servidor MCP & IPC:** Expõe ferramentas (tools) para clientes MCP (Claude, Cursor, Studio) e protocolo binário `SCIP` v1 ([guia de integração IPC](docs/guides/ipc-client-integration.md)).
+3. **Servidor MCP & IPC:** Expõe ferramentas (tools) para clientes MCP (Claude, Cursor, Studio) e protocolo binário `SCIP` v1 ([guia de integração IPC](docs/guides/ipc-client-integration.md) | [tuning de kernel Linux](docs/guides/linux-ipc-tuning.md)).
 
 ## Arquitetura & Módulos
 
