@@ -18,6 +18,7 @@ pub mod fallback;
 pub mod group_commit;
 pub mod http;
 pub mod http_cache;
+pub mod local_embed;
 pub mod logging;
 pub mod mcp_stdio;
 pub mod memory;

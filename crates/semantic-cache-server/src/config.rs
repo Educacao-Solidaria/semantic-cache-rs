@@ -57,6 +57,7 @@ use serde::Deserialize;
 
 use crate::adaptive_threshold::AdaptiveThresholdConfig;
 use crate::fallback::FallbackConfig;
+use crate::local_embed::LocalEmbedConfig;
 use crate::multi_dim::EmbeddingConfig;
 use crate::openrouter_client::OpenRouterConfig;
 
@@ -69,6 +70,7 @@ pub struct Config {
     pub cache: CacheConfig,
     pub similarity: SimilarityConfig,
     pub openrouter: OpenRouterConfig,
+    pub local_embed: LocalEmbedConfig,
     pub memory: MemoryConfig,
     pub persistence: PersistenceConfig,
     pub log: LogConfig,
@@ -502,7 +504,23 @@ impl Config {
             self.embedding.dimensions =
                 EmbeddingConfig::parse_list(&value).ok_or(ConfigError::Env { var, value })?;
         }
-        Ok(())
+        self.apply_local_embed_env(env)
+    }
+
+    fn apply_local_embed_env(
+        &mut self,
+        env: &impl Fn(&str) -> Option<String>,
+    ) -> Result<(), ConfigError> {
+        let le = &mut self.local_embed;
+        override_from(env, "SEMCACHE_LOCAL_EMBED_ENABLED", &mut le.enabled)?;
+        if let Some(p) = env("SEMCACHE_LOCAL_EMBED_MODEL_PATH") {
+            le.model_path = Some(p.into());
+        }
+        if let Some(p) = env("SEMCACHE_LOCAL_EMBED_VOCAB_PATH") {
+            le.vocab_path = Some(p.into());
+        }
+        override_from(env, "SEMCACHE_LOCAL_EMBED_MAX_TOKENS", &mut le.max_tokens)?;
+        override_from(env, "SEMCACHE_LOCAL_EMBED_NORMALIZE", &mut le.normalize)
     }
 
     /// # Errors
@@ -528,10 +546,15 @@ impl Config {
             .validate()
             .map_err(ConfigError::Invalid)?;
         self.openrouter.validate().map_err(ConfigError::Invalid)?;
+        self.local_embed.validate().map_err(ConfigError::Invalid)?;
         self.fallback.validate().map_err(ConfigError::Invalid)?;
         let expected = self.openrouter.expected_dim;
-        let emb = self.embedding.validate(expected);
-        emb.map_err(ConfigError::Invalid)?;
+        self.embedding
+            .validate(expected)
+            .map_err(ConfigError::Invalid)?;
+        self.embedding
+            .validate(self.local_embed.expected_dim)
+            .map_err(ConfigError::Invalid)?;
         let persistence = &self.persistence;
         if persistence
             .path
