@@ -33,11 +33,12 @@ impl Drop for TempDir {
 }
 
 fn put(s: &SledStore, k: &str, dim: usize, created_at: u64, ttl_seconds: u64) {
+    let embedding = Vector::new(vec![1.0; dim]).unwrap();
     let e = CacheEntry {
         id: k.into(),
         prompt: format!("p-{k}"),
         response: format!("r-{k}"),
-        embedding: Vector::new(vec![1.0; dim]).unwrap(),
+        embedding,
         hit_count: 3,
         created_at,
         ttl_seconds,
@@ -46,11 +47,90 @@ fn put(s: &SledStore, k: &str, dim: usize, created_at: u64, ttl_seconds: u64) {
 }
 
 #[test]
-fn cli_args_round_trip_and_policies() {
+fn round_trip_and_policies() {
+    let (src_d, dst_d) = (TempDir::new("src"), TempDir::new("dst"));
+    let src = src_d.store();
+    put(&src, "k-1", 4, 1_000, 500);
+    put(&src, "k-2", 4, 1_000, 10);
+    put(&src, "k-3", 8, 1_000, 0);
+    src.flush().unwrap();
+
+    let mut buf = Vec::new();
+    let e = export_store(
+        &src,
+        &mut buf,
+        ExportOptions {
+            include_expired: false,
+            dimension: Some(4),
+            now: Some(1_100),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        (e.exported, e.skipped_expired, e.skipped_dimension),
+        (1, 1, 1)
+    );
+
+    let dst = dst_d.store();
+    let single = DimPolicy::new(&EmbeddingConfig::default());
+    let run = |d: &[u8], p: &DimPolicy, c| {
+        import_store(
+            &dst,
+            Cursor::new(d),
+            p,
+            ImportOptions {
+                include_expired: false,
+                on_conflict: c,
+                now: Some(1_100),
+            },
+        )
+    };
+    assert_eq!(
+        run(&buf, &single, ConflictPolicy::Skip).unwrap().imported,
+        1
+    );
+    assert_eq!(dst.get("k-1").unwrap().unwrap().prompt, "p-k-1");
+
+    let ndjson = concat!(
+        "{\"type\":\"header\",\"version\":1,\"exported_at\":1000}\n",
+        "{\"type\":\"entry\",\"key\":\"k-1\",\"entry\":{\"id\":\"1\",\"prompt\":\"novo\",\"response\":\"r\",\"embedding\":{\"data\":[2.0,2.0,2.0,2.0]},\"hit_count\":1,\"created_at\":1000,\"ttl_seconds\":0}}\n",
+        "{\"type\":\"entry\",\"key\":\"k-2\",\"entry\":{\"id\":\"2\",\"prompt\":\"p2\",\"response\":\"r2\",\"embedding\":{\"data\":[1.0,1.0,1.0,1.0]},\"hit_count\":0,\"created_at\":1000,\"ttl_seconds\":0}}\n",
+    );
+    assert!(run(ndjson.as_bytes(), &single, ConflictPolicy::Error).is_err());
+    assert_eq!(
+        run(ndjson.as_bytes(), &single, ConflictPolicy::Skip)
+            .unwrap()
+            .skipped_conflict,
+        1
+    );
+    assert_eq!(
+        run(ndjson.as_bytes(), &single, ConflictPolicy::Overwrite)
+            .unwrap()
+            .overwritten,
+        2
+    );
+    assert_eq!(dst.get("k-1").unwrap().unwrap().prompt, "novo");
+
+    let bad = b"{\"type\":\"entry\",\"key\":\"k-3\",\"entry\":{\"id\":\"3\",\"prompt\":\"p\",\"response\":\"r\",\"embedding\":{\"data\":[1.0,1.0]},\"hit_count\":0,\"created_at\":1000,\"ttl_seconds\":0}}\n";
+    let multi = DimPolicy::new(&EmbeddingConfig {
+        dimensions: vec![4, 8],
+    });
+    assert!(run(bad, &single, ConflictPolicy::Skip).is_err());
+    assert!(run(bad, &multi, ConflictPolicy::Skip).is_err());
+    assert!(run(
+        b"{\"type\":\"header\",\"version\":99,\"exported_at\":1000}\n",
+        &multi,
+        ConflictPolicy::Skip
+    )
+    .is_err());
+}
+
+#[test]
+fn cli_args_and_end_to_end() {
     let parse = |sub, s: &str| parse_cli_args(sub, s.split_whitespace().map(str::to_owned));
     let exp = parse(
         "export",
-        "--db /tmp/db --output /tmp/o --dim 384 --include-expired",
+        "--db /tmp/d --output /tmp/o --dim 384 --include-expired",
     )
     .unwrap();
     assert_eq!(
@@ -64,80 +144,6 @@ fn cli_args_round_trip_and_policies() {
     );
     assert!(parse("export", "--dim 0").is_err() && parse("import", "--on-conflict x").is_err());
 
-    let (src_d, dst_d) = (TempDir::new("src"), TempDir::new("dst"));
-    let src = src_d.store();
-    put(&src, "k-1", 4, 1_000, 500);
-    put(&src, "k-2", 4, 1_000, 10);
-    put(&src, "k-3", 8, 1_000, 0);
-    src.flush().unwrap();
-
-    let mut buf = Vec::new();
-    let eo = ExportOptions {
-        include_expired: false,
-        dimension: Some(4),
-        now: Some(1_100),
-    };
-    let e = export_store(&src, &mut buf, eo).unwrap();
-    assert_eq!(
-        (e.exported, e.skipped_expired, e.skipped_dimension),
-        (1, 1, 1)
-    );
-
-    let dst = dst_d.store();
-    let single = DimPolicy::new(&EmbeddingConfig::default());
-    let run = |s: &SledStore, d: &[u8], p: &DimPolicy, c| {
-        let o = ImportOptions {
-            include_expired: false,
-            on_conflict: c,
-            now: Some(1_100),
-        };
-        import_store(s, Cursor::new(d), p, o)
-    };
-    assert_eq!(
-        run(&dst, &buf, &single, ConflictPolicy::Skip)
-            .unwrap()
-            .imported,
-        1
-    );
-    assert_eq!(dst.get("k-1").unwrap().unwrap().prompt, "p-k-1");
-
-    let ndjson = concat!(
-        "{\"type\":\"header\",\"version\":1,\"exported_at\":1000}\n",
-        "{\"type\":\"entry\",\"key\":\"k-1\",\"entry\":{\"id\":\"1\",\"prompt\":\"novo\",\"response\":\"r\",\"embedding\":{\"data\":[2.0,2.0,2.0,2.0]},\"hit_count\":1,\"created_at\":1000,\"ttl_seconds\":0}}\n",
-        "{\"type\":\"entry\",\"key\":\"k-2\",\"entry\":{\"id\":\"2\",\"prompt\":\"p2\",\"response\":\"r2\",\"embedding\":{\"data\":[1.0,1.0,1.0,1.0]},\"hit_count\":0,\"created_at\":1000,\"ttl_seconds\":0}}\n",
-    );
-    assert!(run(&dst, ndjson.as_bytes(), &single, ConflictPolicy::Error).is_err());
-    assert_eq!(
-        run(&dst, ndjson.as_bytes(), &single, ConflictPolicy::Skip)
-            .unwrap()
-            .skipped_conflict,
-        1
-    );
-    assert_eq!(
-        run(&dst, ndjson.as_bytes(), &single, ConflictPolicy::Overwrite)
-            .unwrap()
-            .overwritten,
-        2
-    );
-    assert_eq!(dst.get("k-1").unwrap().unwrap().prompt, "novo");
-
-    let bad = b"{\"type\":\"entry\",\"key\":\"k-3\",\"entry\":{\"id\":\"3\",\"prompt\":\"p\",\"response\":\"r\",\"embedding\":{\"data\":[1.0,1.0]},\"hit_count\":0,\"created_at\":1000,\"ttl_seconds\":0}}\n";
-    let multi = DimPolicy::new(&EmbeddingConfig {
-        dimensions: vec![4, 8],
-    });
-    assert!(run(&dst, bad, &single, ConflictPolicy::Skip).is_err());
-    assert!(run(&dst, bad, &multi, ConflictPolicy::Skip).is_err());
-    assert!(run(
-        &dst,
-        b"{\"type\":\"header\",\"version\":99,\"exported_at\":1000}\n",
-        &multi,
-        ConflictPolicy::Skip
-    )
-    .is_err());
-}
-
-#[test]
-fn cli_export_and_import_end_to_end() {
     let (src_d, dst_d, dump_d) = (TempDir::new("cs"), TempDir::new("cd"), TempDir::new("cp"));
     let dump = dump_d.0.join("cache.ndjson");
     {

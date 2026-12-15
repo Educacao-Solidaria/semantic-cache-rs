@@ -17,11 +17,7 @@ use crate::persistence::SledStore;
 /// Versão atual do cabeçalho NDJSON de exportação.
 pub const FORMAT_VERSION: u32 = 1;
 
-/// Linha de uso para os subcomandos `export` e `import`.
-pub const USAGE: &str = "\
-uso:
-  semantic-cache-server export [--db CAMINHO] [--output ARQUIVO|-] [--dim N] [--include-expired]
-  semantic-cache-server import [--db CAMINHO] [--input ARQUIVO|-] [--on-conflict skip|overwrite|error] [--include-expired]";
+pub const USAGE: &str = "uso: semantic-cache-server <export|import> [--db PATH] [--output|--input PATH|-] [--dim N] [--on-conflict skip|overwrite|error] [--include-expired]";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -252,61 +248,44 @@ pub fn run_cli(sub: &str) -> ExitCode {
     else {
         return ExitCode::FAILURE;
     };
-    if !cmd.is_import {
+    let res = if cmd.is_import {
+        let opts = ImportOptions {
+            include_expired: cmd.include_expired,
+            on_conflict: cmd.on_conflict,
+            now: None,
+        };
+        let pol = DimPolicy::new(&cfg.embedding);
+        let inp: Result<Box<dyn BufRead>, _> = match cmd.path {
+            Some(p) => File::open(p).map(|f| Box::new(BufReader::new(f)) as Box<dyn BufRead>),
+            None => Ok(Box::new(BufReader::new(std::io::stdin().lock()))),
+        };
+        inp.map_err(|e| CacheError::Io(e.to_string()))
+            .and_then(|r| import_store(&store, r, &pol, opts))
+            .map(|r| {
+                println!(
+                    "import: {} novas, {} sobrescritas ({} conflitos, {} exp)",
+                    r.imported, r.overwritten, r.skipped_conflict, r.skipped_expired
+                );
+            })
+    } else {
         let opts = ExportOptions {
             include_expired: cmd.include_expired,
             dimension: cmd.dimension,
             now: None,
         };
-        let res = match cmd.path {
-            Some(p) => File::create(p)
-                .map_err(io_err)
-                .and_then(|f| export_store(&store, &mut BufWriter::new(f), opts)),
-            None => export_store(&store, &mut BufWriter::new(std::io::stdout().lock()), opts),
+        let out: Result<Box<dyn Write>, _> = match cmd.path {
+            Some(p) => File::create(p).map(|f| Box::new(BufWriter::new(f)) as Box<dyn Write>),
+            None => Ok(Box::new(BufWriter::new(std::io::stdout().lock()))),
         };
-        return finish(
-            sub,
-            res.map(|r| {
+        out.map_err(|e| CacheError::Io(e.to_string()))
+            .and_then(|mut w| export_store(&store, &mut w, opts))
+            .map(|r| {
                 eprintln!(
                     "export: {} ({} exp, {} dim)",
                     r.exported, r.skipped_expired, r.skipped_dimension
                 );
-            }),
-        );
-    }
-    let opts = ImportOptions {
-        include_expired: cmd.include_expired,
-        on_conflict: cmd.on_conflict,
-        now: None,
+            })
     };
-    let policy = DimPolicy::new(&cfg.embedding);
-    let res = match cmd.path {
-        Some(p) => File::open(p)
-            .map_err(io_err)
-            .and_then(|f| import_store(&store, BufReader::new(f), &policy, opts)),
-        None => import_store(
-            &store,
-            BufReader::new(std::io::stdin().lock()),
-            &policy,
-            opts,
-        ),
-    };
-    finish(
-        sub,
-        res.map(|r| {
-            println!(
-                "import: {} novas, {} sobrescritas ({} conflitos, {} exp)",
-                r.imported, r.overwritten, r.skipped_conflict, r.skipped_expired
-            );
-        }),
-    )
-}
-
-fn io_err(e: impl std::fmt::Display) -> CacheError {
-    CacheError::Io(e.to_string())
-}
-
-fn finish(sub: &str, res: Result<(), CacheError>) -> ExitCode {
     res.map_or_else(
         |e| {
             eprintln!("{sub}: {e}");
@@ -328,5 +307,6 @@ fn validate_embedding(data: &[f32], ln: usize) -> Result<(), CacheError> {
 
 fn write_line<W: Write>(w: &mut W, line: &ExportLine) -> Result<(), CacheError> {
     serde_json::to_writer(&mut *w, line).map_err(|e| CacheError::Serialization(e.to_string()))?;
-    w.write_all(b"\n").map_err(io_err)
+    w.write_all(b"\n")
+        .map_err(|e| CacheError::Io(e.to_string()))
 }
