@@ -220,6 +220,7 @@ impl ServerCache {
             Reason::Upstream => "upstream",
         };
         let reply = rep(false, 0.0, None, t0);
+        crate::semantic_metrics::record_miss();
         self.events.emit(
             EventKind::Fallback,
             Some("fallback"),
@@ -346,8 +347,10 @@ impl ServerCache {
         match res {
             Ok((r, src)) => {
                 let (cnt, lbl, ev_kind) = if r.hit {
+                    crate::semantic_metrics::record_hit(src == "bypass", r.score);
                     (&self.hits, Lookup::Hit, EventKind::Hit)
                 } else {
+                    crate::semantic_metrics::record_miss();
                     (&self.misses, Lookup::Miss, EventKind::Miss)
                 };
                 cnt.fetch_add(1, Relaxed);
@@ -388,6 +391,7 @@ impl ServerCache {
                 if let Some(f) = self.bypass.lookup(&self.store, &prompt, None, now) {
                     self.hits.fetch_add(1, Relaxed);
                     ipc_metrics::lookup(Lookup::Hit);
+                    crate::semantic_metrics::record_hit(true, 1.0);
                     let dim = f.entry.embedding.dim();
                     let reply = rep(true, 1.0, Some(f.entry.response), Instant::now());
                     self.events.emit(

@@ -27,6 +27,7 @@ pub mod multi_dim;
 pub mod openrouter_client;
 pub mod otel;
 pub mod persistence;
+pub mod semantic_metrics;
 pub mod snapshot;
 
 /// Nome do binário, usado em logs e na saída de `--version`.
