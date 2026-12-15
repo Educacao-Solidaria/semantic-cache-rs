@@ -1,27 +1,67 @@
 //! Rotas HTTP REST JSON de consulta (`POST /cache/lookup`) e gravação
 //! (`POST /cache/store`) respaldadas por [`ServerCache`].
 
+use std::fmt::Write as _;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::Bytes;
-use axum::extract::State;
-use axum::http::StatusCode;
+use axum::extract::{Query, State};
+use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use semantic_cache_ipc::frame::code;
 use semantic_cache_ipc::metrics::{self as ipc_metrics, Lookup};
+use serde::Deserialize;
 use serde_json::json;
 
 use crate::dispatch::{IpcErr, LookupReq, ServerCache, StoreReq};
 
-/// Rotas `POST /cache/lookup`, `POST /cache/store` e `GET /admin/indexes` para combinar com [`crate::http::routes`].
+/// Rotas `POST /cache/lookup`, `POST /cache/store`, `GET /admin/indexes` e `GET /events`.
 pub fn routes(cache: Arc<ServerCache>) -> Router {
     Router::new()
         .route("/cache/lookup", post(lookup))
         .route("/cache/store", post(store))
         .route("/admin/indexes", get(indexes))
+        .route("/events", get(events))
         .with_state(cache)
+}
+
+#[derive(Debug, Deserialize)]
+struct EventsQuery {
+    since: Option<u64>,
+    limit: Option<usize>,
+    wait_ms: Option<u64>,
+    format: Option<String>,
+}
+
+async fn events(State(cache): State<Arc<ServerCache>>, Query(q): Query<EventsQuery>) -> Response {
+    let since = q.since.unwrap_or(0);
+    let limit = q.limit.unwrap_or(100).min(1000);
+    let wait = Duration::from_millis(q.wait_ms.unwrap_or(0).min(2000));
+    let list = cache.event_bus().poll(since, limit, wait).await;
+    match q.format.as_deref() {
+        Some("ndjson") => {
+            let mut body = String::new();
+            for ev in &list {
+                if let Ok(line) = serde_json::to_string(ev) {
+                    let _ = writeln!(body, "{line}");
+                }
+            }
+            ([(header::CONTENT_TYPE, "application/x-ndjson")], body).into_response()
+        }
+        Some("sse") => {
+            let mut body = String::new();
+            for ev in &list {
+                if let Ok(line) = serde_json::to_string(ev) {
+                    let _ = write!(body, "id: {}\nevent: cache\ndata: {line}\n\n", ev.seq);
+                }
+            }
+            ([(header::CONTENT_TYPE, "text/event-stream")], body).into_response()
+        }
+        _ => Json(json!({ "events": list })).into_response(),
+    }
 }
 
 /// Só leitura: os índices por dimensão e os contadores (CLI `admin indexes`).
